@@ -1,0 +1,323 @@
+#include "volume_overlay.h"
+
+#include "lvgl/lvgl.h"
+
+#include "src/gui/fonts/fonts.h"
+#include "src/gui/shell/icons.h"
+#include "src/gui/nowplaying/player.h"
+#include "src/gui/settings/screensaver.h"
+#include "src/gui/shell/theme.h"
+#include "src/gui/shell/volumereadout.h"
+#include "src/system/audio/alsa-controls.h"
+
+// GNOME's OSD look: a rounded pill, icon on the left, a slim scale, the number
+// on the right. The scale is a real slider, so the level can be dragged with a
+// finger while the pill is up.
+//
+// The pill follows the theme rather than being dark in both: it sits over the
+// controls block as well as over artwork, and a fixed dark pill would be the
+// only black thing on a light screen.
+#define OVERLAY_WIDTH 340
+#define OVERLAY_HEIGHT 72
+#define OVERLAY_TOP_Y 96 // clear of the artwork
+#define OVERLAY_RADIUS (OVERLAY_HEIGHT / 2)
+
+// The V1's strip, at the size and in the place the layout it is measured
+// against has it: a hundred and ninety by forty, centred on the top edge and
+// ten down from it. It is centred on the panel rather than tucked into a corner
+// because that is where the middle of the panel is, and the back chevron is
+// beside the bar for the second and a half the bar is up, not the reason for it
+// to be somewhere else. Same pill, same contents: only the frame around them.
+#define COMPACT_OVERLAY_WIDTH 190
+#define COMPACT_OVERLAY_HEIGHT 40
+#define COMPACT_OVERLAY_TOP 10
+#define COMPACT_SLIDER_HEIGHT 8
+#define OVERLAY_HIDE_MS 1600
+
+// What the label beside the glyph is given for the number: room for "100" at
+// the size each layout prints it.
+#define OVERLAY_LABEL_WIDTH 42
+#define COMPACT_OVERLAY_LABEL_WIDTH 28
+
+// Where the icon changes: silent, quiet, loud.
+#define VOLUME_LOW_PERCENT 1
+#define VOLUME_HIGH_PERCENT 55
+
+static lv_obj_t *overlay;
+// Invisible and full-screen, and it takes no input: a tap or a drag anywhere
+// but the pill goes through to the page underneath.
+static lv_obj_t *veil;
+static lv_obj_t *overlay_icon;
+static lv_obj_t *overlay_slider;
+static lv_obj_t *overlay_label;
+static lv_timer_t *hide_timer;
+
+// What the pill is currently showing, so a theme switch can recolour the
+// number without having to be told the level again.
+static int shown_percent;
+
+// The number: the ordinary text colour, or the warning red past the point where
+// every further step is loud. The colour is always set, never cleared: clearing
+// it drops the label back to LVGL's default black as soon as the level falls
+// below the warning, which is unreadable on a dark pill.
+static void apply_label_color(int percent) {
+	lv_color_t colour = percent > VOLUME_WARN_PERCENT ? VOLUME_WARN_COLOR : theme()->text_primary;
+	lv_obj_set_style_text_color(overlay_label, colour, 0);
+}
+
+// The width the label has for the number, as built, and the form of reading
+// (a volumereadout_form_t) its present width was settled for. -1 is "settle it
+// again", which is also what a change of face or text size leaves behind.
+static int32_t index_label_width;
+static int label_fitted_form = -1;
+
+static void label_fonts_changed(void) { label_fitted_form = -1; }
+
+// The reading beside the glyph: the index, or with Settings > Screen > Volume
+// as voltage on, what the socket is putting out (volumereadout.h).
+//
+// The label is one width for as long as the reading keeps its form, so the
+// scale beside it does not change length under a finger or a held key. For the
+// number that is the width the pill has always given it. A voltage is up to six
+// characters where the number is three, so there the label is as wide as the
+// widest voltage the socket can show in the face in use, and the scale -- which
+// takes whatever the pill has left -- is that much shorter: about a quarter on
+// the V1's strip. Measured when the form changes and not on every step: a held
+// volume key comes through here for each one.
+static void set_reading(int percent) {
+	int form = (int)volumereadout_form();
+	if (form != label_fitted_form) {
+		int32_t width = index_label_width;
+		if (form != VOLUMEREADOUT_FORM_INDEX) {
+			const lv_font_t *font = lv_obj_get_style_text_font(overlay_label, LV_PART_MAIN);
+			int32_t letter_space = lv_obj_get_style_text_letter_space(overlay_label, LV_PART_MAIN);
+			char sample[VOLUMEREADOUT_TEXT_MAX];
+			for (int i = 0; volumereadout_sample(i, sample, sizeof(sample)); i++) {
+				lv_point_t size;
+				lv_text_get_size(&size, sample, font, letter_space, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+				if (size.x > width) {
+					width = size.x;
+				}
+			}
+		}
+		lv_obj_set_width(overlay_label, width);
+		label_fitted_form = form;
+	}
+
+	char text[VOLUMEREADOUT_TEXT_MAX];
+	volumereadout_text(percent, text, sizeof(text));
+	lv_label_set_text(overlay_label, text);
+}
+
+// Everything on the pill whose colour comes from the palette. Called when it is
+// built, every time it is shown, and after a theme switch.
+static void apply_theme(void) {
+	if (!overlay) {
+		return;
+	}
+
+	lv_obj_set_style_bg_color(overlay, theme()->panel, 0);
+	// Liquid Glass lets more of the blurred sleeve show through the pill, and
+	// rims it with the same hairline of light the other panes wear.
+	lv_obj_set_style_bg_opa(overlay, theme_is_liquid_glass() ? LV_OPA_60 : LV_OPA_90, 0);
+	if (theme_is_liquid_glass()) {
+		lv_obj_set_style_outline_width(overlay, theme_glass_borders_hidden() ? 0 : 1, 0);
+		lv_obj_set_style_outline_pad(overlay, 0, 0);
+		lv_obj_set_style_outline_color(overlay, lv_color_white(), 0);
+		lv_obj_set_style_outline_opa(overlay, THEME_GLASS_EDGE_OPA, 0);
+	} else {
+		lv_obj_set_style_outline_width(overlay, 0, 0);
+	}
+
+	lv_obj_set_style_image_recolor(overlay_icon, theme()->text_primary, 0);
+	lv_obj_set_style_image_recolor_opa(overlay_icon, LV_OPA_COVER, 0);
+
+	apply_label_color(shown_percent);
+
+	// The unfilled part of the scale: the text colour at low opacity reads as
+	// a quiet groove against either background, where a fixed white would read
+	// as nothing at all on the light one.
+	lv_obj_set_style_bg_color(overlay_slider, theme()->text_primary, LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(overlay_slider, LV_OPA_20, LV_PART_MAIN);
+
+	lv_obj_set_style_bg_color(overlay_slider, theme()->accent, LV_PART_INDICATOR);
+	theme_apply_slider_knob(overlay_slider);
+}
+
+static void hide_cb(lv_timer_t *timer) {
+	(void)timer;
+	// Not while a finger is on the slider: the pill must never vanish
+	// mid-drag.
+	if (overlay_slider && lv_obj_has_state(overlay_slider, LV_STATE_PRESSED)) {
+		lv_timer_reset(hide_timer);
+		return;
+	}
+	lv_obj_set_hidden(veil, true);
+	lv_timer_pause(hide_timer);
+}
+
+static void set_icon_for(int percent) {
+	const lv_image_dsc_t *icon = &icon_volume_high;
+	if (percent < VOLUME_LOW_PERCENT) {
+		icon = &icon_volume_mute;
+	} else if (percent < VOLUME_HIGH_PERCENT) {
+		icon = &icon_volume_low;
+	}
+	lv_image_set_src(overlay_icon, icon);
+}
+
+// The finger moved the slider: apply it and keep the pill up.
+static void slider_changed_cb(lv_event_t *e) {
+	(void)e;
+	int percent = (int)lv_slider_get_value(overlay_slider);
+
+	set_volume_percent(percent);
+
+	// What the output is really at, which is not always what was asked for:
+	// line out holds a fixed level, and a pill showing a number the hardware
+	// ignored would be the one thing on screen saying otherwise.
+	percent = get_volume_percent();
+	lv_slider_set_value(overlay_slider, percent, LV_ANIM_OFF);
+	set_icon_for(percent);
+	shown_percent = percent;
+	set_reading(percent);
+	apply_label_color(percent);
+
+	lv_timer_reset(hide_timer);
+	lv_timer_resume(hide_timer);
+}
+
+// See volume_overlay.h.
+static bool allowed_outside_player;
+
+void volume_overlay_allow_outside_player(bool allow) { allowed_outside_player = allow; }
+
+void volume_overlay_show(int percent) {
+	// The screensaver is the third place with no status bar, and the one where
+	// the level is most likely to be moved: the screen has just lit up, the
+	// music is playing, and the keys are the only thing being touched.
+	bool over_saver = screensaver_is_visible();
+	if (!overlay || !(player_sheet_is_open() || allowed_outside_player || over_saver)) {
+		return;
+	}
+
+	if (percent < 0) {
+		percent = 0;
+	}
+	if (percent > 100) {
+		percent = 100;
+	}
+
+	set_icon_for(percent);
+	shown_percent = percent;
+
+	// Re-read the palette each time, so a theme or accent change shows up
+	// without a restart.
+	apply_theme();
+
+	// Never yank the knob out from under a finger.
+	if (!lv_obj_has_state(overlay_slider, LV_STATE_PRESSED)) {
+		lv_slider_set_value(overlay_slider, percent, LV_ANIM_OFF);
+	}
+	set_reading(percent);
+	apply_label_color(percent);
+
+	lv_obj_set_hidden(veil, false);
+	lv_obj_move_foreground(veil);
+
+	// Every key press pushes the dismissal back, so holding the key keeps the
+	// bar up for as long as the level is moving.
+	lv_timer_reset(hide_timer);
+	lv_timer_resume(hide_timer);
+}
+
+void volume_overlay_init(gui_config_t *cfg) {
+	const bool compact = cfg->screen_width < 320;
+	// The V1's strip: centred on the top edge, never wider than the panel less
+	// its own padding -- which only bites on a board narrower than the V1, where
+	// the strip would otherwise run off both sides at once. The regular layout
+	// keeps its established full control strip.
+	const int overlay_width = compact ? LV_MIN(COMPACT_OVERLAY_WIDTH, (int)cfg->screen_width - 2 * cfg->padding) : OVERLAY_WIDTH;
+	const int overlay_height = compact ? COMPACT_OVERLAY_HEIGHT : OVERLAY_HEIGHT;
+	const int slider_height = compact ? COMPACT_SLIDER_HEIGHT : 10;
+
+	// The veil under the pill. A parent that takes no input does not stop its
+	// children from taking theirs: the pill and its slider still get the finger.
+	veil = lv_obj_create(lv_layer_top());
+	lv_obj_set_size(veil, lv_pct(100), lv_pct(100));
+	lv_obj_set_pos(veil, 0, 0);
+	lv_obj_set_style_bg_opa(veil, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(veil, 0, 0);
+	lv_obj_set_style_pad_all(veil, 0, 0);
+	lv_obj_set_scrollable(veil, false);
+	lv_obj_set_clickable(veil, false);
+	lv_obj_set_hidden(veil, true);
+
+	overlay = lv_obj_create(veil);
+	lv_obj_set_size(overlay, overlay_width, overlay_height);
+	// Centred on the top edge either way: what changes with the panel is how far
+	// down it goes, not which corner it hides in.
+	lv_obj_align(overlay, LV_ALIGN_TOP_MID, 0, compact ? COMPACT_OVERLAY_TOP : OVERLAY_TOP_Y);
+	lv_obj_set_style_radius(overlay, compact ? overlay_height / 2 : OVERLAY_RADIUS, 0);
+	lv_obj_set_style_border_width(overlay, 0, 0);
+	lv_obj_set_style_shadow_width(overlay, 0, 0);
+	lv_obj_set_style_pad_hor(overlay, compact ? 10 : 22, 0);
+	lv_obj_set_style_pad_ver(overlay, 0, 0);
+	lv_obj_set_style_pad_gap(overlay, compact ? 6 : 16, 0);
+	lv_obj_set_scrollable(overlay, false);
+	lv_obj_set_event_bubble(overlay, false);
+
+	lv_obj_set_flex_flow(overlay, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(overlay, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+	overlay_icon = lv_image_create(overlay);
+	lv_image_set_src(overlay_icon, &icon_volume_high);
+	if (compact) {
+		// As in the status bar, make the layout box match the transformed image;
+		// otherwise flex still reserves the 30 px source icon.
+		lv_obj_set_size(overlay_icon, 20, 20);
+		lv_image_set_inner_align(overlay_icon, LV_IMAGE_ALIGN_CENTER);
+		lv_image_set_scale(overlay_icon, (uint32_t)(LV_SCALE_NONE * 20 / 30));
+	}
+
+	// The number rides right beside the glyph; the scale takes the rest.
+	overlay_label = lv_label_create(overlay);
+	lv_label_set_text(overlay_label, "0");
+	lv_obj_set_style_text_font(overlay_label, compact ? &font_ui_16 : &font_ui_24, 0);
+	index_label_width = compact ? COMPACT_OVERLAY_LABEL_WIDTH : OVERLAY_LABEL_WIDTH;
+	lv_obj_set_width(overlay_label, index_label_width);
+	lv_obj_set_style_text_align(overlay_label, LV_TEXT_ALIGN_CENTER, 0);
+	// A voltage is measured in the face (set_reading()), so another face or
+	// another text size has it measured again.
+	fonts_register_change(label_fonts_changed);
+
+	// The scale: an Adwaita slider (slim trough, accent fill, white knob) that
+	// takes the finger directly.
+	overlay_slider = lv_slider_create(overlay);
+	lv_obj_set_height(overlay_slider, slider_height);
+	lv_obj_set_flex_grow(overlay_slider, 1);
+	lv_slider_set_range(overlay_slider, 0, 100);
+
+	lv_obj_set_style_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	lv_obj_set_style_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	lv_obj_set_style_bg_opa(overlay_slider, LV_OPA_COVER, LV_PART_INDICATOR);
+
+	lv_obj_set_style_radius(overlay_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	lv_obj_set_style_bg_color(overlay_slider, lv_color_white(), LV_PART_KNOB);
+	lv_obj_set_style_bg_opa(overlay_slider, LV_OPA_COVER, LV_PART_KNOB);
+	lv_obj_set_style_pad_all(overlay_slider, compact ? 4 : 7, LV_PART_KNOB);
+	lv_obj_set_style_shadow_width(overlay_slider, compact ? 4 : 6, LV_PART_KNOB);
+	lv_obj_set_style_shadow_opa(overlay_slider, LV_OPA_30, LV_PART_KNOB);
+	lv_obj_set_style_shadow_color(overlay_slider, lv_color_black(), LV_PART_KNOB);
+
+	// A slim trough is a hard touch target; give the finger the pill's whole
+	// height to land on.
+	lv_obj_set_ext_click_area(overlay_slider, (overlay_height - slider_height) / 2);
+	lv_obj_add_event_cb(overlay_slider, slider_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+	hide_timer = lv_timer_create(hide_cb, OVERLAY_HIDE_MS, NULL);
+	lv_timer_pause(hide_timer);
+
+	apply_theme();
+	theme_register_refresh(apply_theme);
+}

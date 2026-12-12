@@ -1,0 +1,762 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+	<meta name="theme-color" content="#0a0805">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+	<meta name="apple-mobile-web-app-title" content="TempoTec V1">
+	<meta name="mobile-web-app-capable" content="yes">
+	<title>TempoTec Variations V1 — Interactive Emulator</title>
+	<script src="coi-serviceworker.js"></script>
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="styles.css">
+	<link rel="stylesheet" href="sonix-theme.css?v=29">
+</head>
+<body data-mobile-view="device">
+	<div class="app-shell">
+		<!-- Top Workbench Header -->
+		<header class="topbar">
+			<div class="brand">
+				<div class="brand-mark" aria-hidden="true">V1</div>
+				<div class="brand-text">
+					<h1>TempoTec Variations V1</h1>
+					<span class="brand-sub" id="brand-sub">sonix-player &middot; LVGL 9.6 &middot; 240&times;320</span>
+				</div>
+			</div>
+
+			<a class="site-back" href="../index.html" target="_blank" rel="noopener">&larr; SONIX PLAYER</a>
+
+			<div class="topbar-status">
+				<span id="runtime-pill" class="pill pill-info">Detecting</span>
+				<span id="conn-pill" class="pill pill-warn">Connecting</span>
+				<span id="lifecycle-pill" class="pill pill-muted">Starting</span>
+				<span id="fps-pill" class="pill pill-mono">0 FPS</span>
+				<span id="audio-pill" class="pill pill-mono">DAC Idle</span>
+			</div>
+
+			<div class="topbar-actions">
+				<div class="segmented" role="group" aria-label="Screen scale">
+					<button class="seg-btn" data-scale="fit" title="Scale the device to fit the stage">Fit</button>
+					<button class="seg-btn" data-scale="real" title="Draw the device at its real physical size: 2.0in 240x320 panel, 30.48 x 40.64 mm, inside the real 41.8 x 87.2 mm body"><span class="seg-full">Real&nbsp;size</span><span class="seg-short" aria-hidden="true">1:1</span></button>
+					<button class="seg-btn" data-scale="1" title="Screen scale 1x (240 x 320 device pixels at 0.73 CSS px each)">1&times;</button>
+					<button class="seg-btn active" data-scale="1.25" title="Screen scale 1.25x">1.25&times;</button>
+					<button class="seg-btn" data-scale="1.5" title="Screen scale 1.5x">1.5&times;</button>
+					<button class="seg-btn" data-scale="2" title="Screen scale 2x">2&times;</button>
+				</div>
+
+				<button id="btn-audio-toggle" class="btn btn-ghost" title="Enable live browser audio playback from virtual ALSA DAC">
+					<span class="icon-dot" id="audio-dot"></span>
+					<span id="audio-btn-label">Audio: Off</span>
+				</button>
+
+				<button id="btn-flip-device" class="btn btn-ghost" title="Flip TempoTec Variations V1 to inspect the rear shell">
+					Back View
+				</button>
+
+				<button id="btn-screenshot" class="btn btn-primary" title="Capture crisp 240x320 PNG screenshot (shortcut: S)">
+					Screenshot PNG
+				</button>
+
+				<button id="btn-device-shot" class="btn btn-ghost" title="Trigger firmware on-device screenshot (saves to /Screenshots/)">
+					Device Shot
+				</button>
+
+				<button id="btn-rebuild" class="btn btn-ghost hidden" title="Rebuild sonix_player_web via make web-emu and hot-restart">
+					Rebuild &amp; boot local
+				</button>
+			</div>
+		</header>
+
+		<!-- Main Split Workspace -->
+		<main class="workspace">
+			<!-- Left / Center Stage: TempoTec Variations V1 Physical Hardware Mockup -->
+			<section class="stage-pane" aria-label="TempoTec Variations V1 Device">
+				<div class="stage-meta-bar">
+					<span class="v1-rot-badge hidden" id="v1-rot-badge">180&deg; Rotated</span>
+					<span class="v1-real-badge hidden" id="v1-real-badge">Screen 1:1</span>
+				</div>
+
+				<div class="stage-canvas-wrap" id="stage-canvas-wrap">
+					<!-- Real size readout: lives in the wrapper so it always sits beside the
+					     device instead of floating over it -->
+					<div class="real-size-note hidden" id="real-size-note" role="status">
+						<span class="real-size-note-dot" aria-hidden="true"></span>
+						<span class="real-size-note-text">
+							<strong>Real size</strong>
+							<span id="real-size-note-detail">2.0&quot; 240&times;320 LCD &middot; 30.5 &times; 40.6 mm &middot; body 41.8 &times; 87.2 &times; 13.75 mm</span>
+							<span class="real-size-note-source" id="real-size-note-source">CSS 96 dpi reference</span>
+						</span>
+						<button type="button" class="real-size-note-fit" id="real-size-note-fit" title="Back to the fitted view">Fit view</button>
+					</div>
+
+					<div class="v1-assembly" id="v1-assembly">
+						<!-- LEFT FLANK: Volume +, Volume -, and lower microSD card slot -->
+						<div class="v1-flank v1-flank-left" role="group" aria-label="Left side buttons and microSD slot">
+							<div class="flank-group flank-vol">
+								<button class="flank-btn flank-left flank-vol-up" data-hw-btn="vol_up" title="Volume Up (key: ArrowUp / +)" aria-label="Volume Up">
+									<span class="flank-tag"><span class="tag-full"><kbd>&uarr;</kbd>VOL+</span><span class="tag-compact" aria-hidden="true">+</span></span>
+									<span class="flank-cap" aria-hidden="true"><span class="cap-glyph">+</span></span>
+								</button>
+								<button class="flank-btn flank-left flank-vol-down" data-hw-btn="vol_down" title="Volume Down (key: ArrowDown / -)" aria-label="Volume Down">
+									<span class="flank-tag"><span class="tag-full"><kbd>&darr;</kbd>VOL&minus;</span><span class="tag-compact" aria-hidden="true">&minus;</span></span>
+									<span class="flank-cap" aria-hidden="true"><span class="cap-glyph">&minus;</span></span>
+								</button>
+							</div>
+
+							<button type="button" class="v1-sd-slot-btn" id="v1-sd-slot" title="microSD / TF Card Slot (click to open microSD browser)" aria-label="microSD card slot">
+								<span class="flank-tag sd-tag">TF</span>
+								<span class="v1-sd-slot" aria-hidden="true">
+									<span class="v1-sd-notch"></span>
+								</span>
+							</button>
+						</div>
+
+						<!-- CENTER BODY: Top Gold Jacks + 3D Flippable TempoTec V1 Chassis + Bottom USB-C -->
+						<div class="v1-body-column">
+							<!-- Top Edge Dual Gold-Plated Headphone Outputs (4.4mm Balanced + 3.5mm SE) -->
+							<div class="v1-top-ports" id="v1-top-jacks" title="4.4mm Balanced &amp; 3.5mm SE Outputs (click to toggle browser audio)">
+								<button type="button" class="v1-top-jack jack-bal" data-audio-jack="4.4" aria-label="4.4mm Balanced output">
+									<span class="top-jack-label">4.4</span>
+									<span class="top-jack-collar">
+										<span class="top-jack-bore"></span>
+									</span>
+								</button>
+								<button type="button" class="v1-top-jack jack-se" data-audio-jack="3.5" aria-label="3.5mm Single-Ended output">
+									<span class="top-jack-label">3.5</span>
+									<span class="top-jack-plug" aria-hidden="true">
+										<span class="plug-cable"></span>
+										<span class="plug-boot"></span>
+										<span class="plug-barrel"></span>
+										<span class="plug-ring"></span>
+									</span>
+									<span class="top-jack-collar">
+										<span class="top-jack-bore"></span>
+									</span>
+								</button>
+							</div>
+
+							<!-- 3D Perspective Card for Front / Back Shell -->
+							<div class="v1-card-3d" id="v1-card-3d">
+								<!-- FRONT FACE: Precision Gunmetal Frame + Continuous Piano-Black Glass -->
+								<div class="v1-chassis v1-face v1-face-front" id="v1-chassis">
+									<div class="v1-front-glass">
+										<!-- Flush Upper-Half 2.0" 240x320 Touchscreen -->
+										<div class="v1-screen-stage" id="v1-screen-stage">
+											<canvas id="v1-canvas" width="240" height="320"></canvas>
+											<div class="v1-backlight-dim" id="v1-backlight-dim"></div>
+											<div class="v1-shutter-flash" id="v1-shutter-flash" aria-hidden="true"></div>
+											<div class="v1-touch-ripple" id="v1-touch-ripple" aria-hidden="true"></div>
+
+											<!-- Overlay when screen off, powered off, building, or crashed -->
+											<div class="v1-screen-overlay hidden" id="v1-screen-overlay">
+												<div class="overlay-badge" id="overlay-title">Screen Off</div>
+												<div class="overlay-sub" id="overlay-sub">Press Power to wake</div>
+												<button class="btn btn-primary btn-sm hidden" id="overlay-boot-btn">Power On V1</button>
+											</div>
+										</div>
+
+										<!-- Signature Expansive Piano-Black Lower Glass Chin -->
+										<div class="v1-chin">
+											<!-- Authentic Bottom-Left Vertical Pill RGB LED (SGM31324) -->
+											<div class="v1-led-housing" id="v1-led-housing" title="SGM31324 RGB Status LED">
+												<div class="v1-led-glow" id="v1-led-glow"></div>
+												<div class="v1-led-core" id="v1-led-core"></div>
+											</div>
+
+											<!-- Authentic Bottom-Right Brushed-Silver V1 Emblem -->
+											<div class="v1-chin-emblem" aria-label="V1">
+												<svg class="v1-mark-svg" viewBox="0 0 66 30" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+													<defs>
+														<linearGradient id="v1SilverGrad" x1="0" y1="0" x2="66" y2="30" gradientUnits="userSpaceOnUse">
+															<stop offset="0%" stop-color="#a8afba"/>
+															<stop offset="48%" stop-color="#848c98"/>
+															<stop offset="100%" stop-color="#646b77"/>
+														</linearGradient>
+													</defs>
+													<!-- Geometric wide flat-bottom V -->
+													<path d="M2 3H11.6L21.5 22.4L31.4 3H41L26 27.5H17L2 3Z" fill="url(#v1SilverGrad)"/>
+													<!-- Geometric angular 1 matching real V1 chin mark -->
+													<path d="M44.5 3H61.5V27.5H52.8V9.6H44.5V3Z" fill="url(#v1SilverGrad)"/>
+												</svg>
+											</div>
+										</div>
+
+										<!-- Unified continuous edge-to-edge front glass sheen -->
+										<div class="v1-glass-sheen" aria-hidden="true"></div>
+									</div>
+								</div>
+
+								<!-- BACK FACE: the real TempoTec Variations V1 rear.
+								     The top ~21% is the moulded plastic antenna cap, the same dark
+								     navy-graphite as the aluminium battery door below it and only a
+								     hairline lip apart. The door's smooth upper cap ends in a machined
+								     seam that steps UP to the right, with the copper chamfer insert
+								     bedded in that 45 degree riser and the exposed Torx screw beside it.
+								     Below the seam the door carries the 45 degree milled rib field
+								     (crosshatch diamond) that fades into shadow toward the lower left,
+								     and the TempoTec piano-key print runs up its lower right. -->
+
+								<div class="v1-chassis v1-face v1-face-back" id="v1-chassis-back" title="Click to flip back to front screen">
+									<div class="v1-back-shell">
+										<!-- Plain moulded plastic antenna section at the top of the back -->
+										<div class="v1-back-top" aria-hidden="true"></div>
+
+										<!-- Aluminium battery door: smooth cap + stepped edge + ribbed field -->
+										<div class="v1-back-plate" aria-hidden="true">
+											<div class="v1-back-plate-cap"></div>
+											<div class="v1-back-plate-ribs"></div>
+										</div>
+
+										<!-- Machined step line between the smooth cap and the rib field, with the
+										     copper chamfer insert sitting in the 45 degree riser at the right.
+										     Drawn as vector so the hairline stays hairline at any scale. -->
+										<svg class="v1-back-step" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+											<defs>
+												<linearGradient id="v1SlashGrad" x1="69" y1="14" x2="84" y2="4" gradientUnits="userSpaceOnUse">
+													<stop offset="0" stop-color="#9d5c50"/>
+													<stop offset="0.45" stop-color="#c2827a"/>
+													<stop offset="1" stop-color="#b56d5a"/>
+												</linearGradient>
+											</defs>
+											<!-- copper insert, parallel to the riser (69.6 W -> 82.2 W) -->
+											<polygon class="v1-back-accent" points="69.6,23.05 82.2,16.2 82.2,18.05 69.6,24.9" fill="url(#v1SlashGrad)"/>
+											<!-- lit chamfer along the whole step edge: flat at 23.5 H to 69 W,
+											     up the 45deg riser to 16.7 H at 85 W, then flat to the edge -->
+											<path class="v1-back-step-line" d="M0 23.55 L69 23.55 L85 16.75 L100 16.75"
+												fill="none" stroke="rgba(196,218,242,0.55)" stroke-width="1.1"
+												vector-effect="non-scaling-stroke"/>
+										</svg>
+
+										<!-- Exposed silver Torx screw that holds the battery door -->
+										<div class="v1-back-screw" aria-hidden="true">
+											<svg class="v1-torx-svg" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+												<defs>
+													<radialGradient id="torxHead" cx="36%" cy="30%" r="74%">
+														<stop offset="0%" stop-color="#e8ecf2"/>
+														<stop offset="52%" stop-color="#aab2be"/>
+														<stop offset="100%" stop-color="#6d747f"/>
+													</radialGradient>
+												</defs>
+												<circle cx="14" cy="14" r="13.2" fill="#1b2028" stroke="rgba(255,255,255,0.16)" stroke-width="0.8"/>
+												<circle cx="14" cy="14" r="10.6" fill="url(#torxHead)"/>
+												<!-- 6-lobe Torx socket -->
+												<path d="M14 6.4L15.9 9.7L19.6 9.8L17.8 13.1L19.6 16.4L15.9 16.5L14 19.8L12.1 16.5L8.4 16.4L10.2 13.1L8.4 9.8L12.1 9.7Z" fill="#3f4651" stroke="rgba(255,255,255,0.22)" stroke-width="0.35"/>
+												<circle cx="14" cy="14" r="3.1" fill="#171c23"/>
+											</svg>
+										</div>
+
+										<!-- TempoTec wordmark + piano-key badge, printed up the lower-right -->
+										<div class="v1-back-brand" aria-hidden="true">
+											<svg class="v1-tempotec-svg" viewBox="0 0 240 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+												<g transform="translate(0.5, 0.5)" fill="#dbe7f2">
+													<!-- Piano-key badge: 6 white keys with 4 black keys between them -->
+													<rect x="0" y="0" width="39" height="39" rx="1.6" fill="none" stroke="#dbe7f2" stroke-width="3"/>
+													<rect x="6.4" y="3" width="2.4" height="33" fill="#dbe7f2"/>
+													<rect x="12.9" y="3" width="2.4" height="33" fill="#dbe7f2"/>
+													<rect x="19.4" y="3" width="2.4" height="33" fill="#dbe7f2"/>
+													<rect x="25.9" y="3" width="2.4" height="33" fill="#dbe7f2"/>
+													<rect x="11" y="3" width="5.2" height="18" fill="#dbe7f2"/>
+													<rect x="17.5" y="3" width="5.2" height="18" fill="#dbe7f2"/>
+													<rect x="24" y="3" width="5.2" height="18" fill="#dbe7f2"/>
+												</g>
+												<!-- "TempoTec" wordmark, small-caps after a full-height T and C -->
+												<text x="54" y="31" fill="#dbe7f2" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="27" font-weight="500" letter-spacing="0.4">T<tspan font-size="22" dy="-0.8">empo</tspan><tspan font-size="27" dy="0.8">T</tspan><tspan font-size="22" dy="-0.8">ec</tspan></text>
+											</svg>
+										</div>
+
+										<div class="v1-back-hint">Click to return to screen</div>
+									</div>
+								</div>
+							</div>
+
+							<!-- Bottom Edge Centered USB Type-C Port -->
+							<div class="v1-bottom-ports">
+								<button type="button" class="v1-usbc" id="v1-usbc" title="USB Type-C Power / Data (click to open Hardware controls)">
+									<span class="usbc-slot">
+										<span class="usbc-tongue"></span>
+									</span>
+									<span class="usbc-cable" id="v1-usbc-cable" aria-hidden="true">
+										<span class="usbc-plug-body"></span>
+										<span class="usbc-plug-collar"></span>
+										<span class="usbc-plug-cord"></span>
+									</span>
+									<span class="port-caption">USB-C</span>
+								</button>
+							</div>
+						</div>
+
+						<!-- RIGHT FLANK: Authentic 4-Button Stack (Power, Prev, Play/Pause, Next) -->
+						<div class="v1-flank v1-flank-right" role="group" aria-label="Right side buttons">
+							<button class="flank-btn flank-right flank-power" data-hw-btn="power" title="Power (short: sleep/wake · long 2s: power menu · key: P)" aria-label="Power">
+								<span class="flank-cap" aria-hidden="true"><span class="cap-glyph">&#x23FB;</span></span>
+								<span class="flank-tag"><span class="tag-full">PWR<kbd>P</kbd></span><span class="tag-compact" aria-hidden="true">&#x23FB;</span></span>
+							</button>
+
+							<button class="flank-btn flank-right flank-prev" data-hw-btn="prev" title="Previous / Rewind (key: ArrowLeft)" aria-label="Previous">
+								<span class="flank-cap" aria-hidden="true"><span class="cap-glyph cap-dbl">&#x25B2;</span></span>
+								<span class="flank-tag"><span class="tag-full">PREV<kbd>&larr;</kbd></span><span class="tag-compact" aria-hidden="true">&#x23EE;</span></span>
+							</button>
+
+							<button class="flank-btn flank-right flank-play" data-hw-btn="play" title="Play / Pause (key: Space)" aria-label="Play or Pause">
+								<span class="flank-cap" aria-hidden="true"><span class="cap-glyph">&#x25B6;</span></span>
+								<span class="flank-tag"><span class="tag-full">PLAY<kbd>&#9251;</kbd></span><span class="tag-compact" aria-hidden="true">&#x25B6;</span></span>
+							</button>
+
+							<button class="flank-btn flank-right flank-next" data-hw-btn="next" title="Next / Fast-Forward (key: ArrowRight)" aria-label="Next">
+								<span class="flank-cap" aria-hidden="true"><span class="cap-glyph cap-dbl">&#x25BC;</span></span>
+								<span class="flank-tag"><span class="tag-full">NEXT<kbd>&rarr;</kbd></span><span class="tag-compact" aria-hidden="true">&#x23ED;</span></span>
+							</button>
+						</div>
+					</div>
+				</div>
+
+				<!-- Compact Live Telemetry Strip below the V1 -->
+				<div class="telemetry-strip">
+					<div class="tele-item">
+						<span class="tele-label">LED</span>
+						<span class="tele-val">
+							<span class="mini-led" id="tele-led-dot"></span>
+							<span id="tele-led-text">OFF</span>
+						</span>
+					</div>
+					<div class="tele-item">
+						<span class="tele-label">Backlight</span>
+						<span class="tele-val" id="tele-backlight">78%</span>
+					</div>
+					<div class="tele-item">
+						<span class="tele-label">Volume</span>
+						<span class="tele-val" id="tele-volume">50%</span>
+					</div>
+					<div class="tele-item">
+						<span class="tele-label">Battery</span>
+						<span class="tele-val" id="tele-battery">82% &middot; Discharging</span>
+					</div>
+					<div class="tele-item">
+						<span class="tele-label">Screen</span>
+						<span class="tele-val" id="tele-screen">Active</span>
+					</div>
+				</div>
+			</section>
+
+			<!-- Right Inspector Column: Controls / microSD + Live Logs -->
+			<aside class="inspector-pane">
+				<!-- Upper Panel: Tabbed Controls & Virtual microSD -->
+				<section class="panel controls-panel">
+					<div class="panel-tabs" role="tablist">
+						<button class="tab-btn active" data-tab="builds" role="tab" aria-selected="true">Firmware Builds</button>
+						<button class="tab-btn" data-tab="hardware" role="tab" aria-selected="false">Hardware</button>
+						<button class="tab-btn" data-tab="sd" role="tab" aria-selected="false">microSD</button>
+						<button class="tab-btn" id="remote-tab-button" data-tab="remote" role="tab" aria-selected="false" aria-controls="tab-remote">Live USB</button>
+						<button class="tab-btn" data-tab="shortcuts" role="tab" aria-selected="false">Keys</button>
+						<button class="tab-btn" data-tab="video" role="tab" aria-selected="false">Video</button>
+						<a class="tab-btn tab-link" id="site-tab" data-site-link href="../index.html" target="_blank" rel="noopener" title="Open the Sonix Player showcase website in a new tab">Website &#x2197;</a>
+					</div>
+
+					<!-- Tab 0: Firmware Build Loader (Static WASM / GitHub Pages & Custom Bundles) -->
+					<div class="tab-content active" id="tab-builds">
+						<div class="card">
+							<div class="card-head">
+								<h2>Firmware builds</h2>
+								<span class="card-badge mono" id="build-runtime-badge">WASM</span>
+							</div>
+
+							<div class="build-select-row">
+								<select id="build-select" aria-label="Select Sonix firmware build">
+									<option value="">Loading catalog...</option>
+								</select>
+								<button id="btn-build-load" class="btn btn-soft btn-sm" disabled>Boot selected</button>
+								<button id="btn-build-del" class="btn btn-danger-soft btn-sm hidden" title="Remove saved custom build from browser storage">Del</button>
+							</div>
+
+							<div class="build-meta" id="build-meta">
+								Checking for published firmware…
+							</div>
+
+							<button id="btn-build-latest" class="btn btn-primary btn-sm" title="Check the catalog again and boot its latest web firmware">Boot latest</button>
+							<div class="build-result" id="build-result" role="status"></div>
+							<a class="hidden" id="build-standalone" target="_blank" rel="noopener">Open emulator in a new tab</a>
+							<div class="build-progress hidden" id="build-progress">
+								<div class="build-progress-text" id="build-progress-text">Loading...</div>
+								<div class="build-progress-track">
+									<div class="build-progress-fill" id="build-progress-fill"></div>
+								</div>
+							</div>
+						</div>
+
+						<div class="card">
+							<div class="card-head">
+								<h2>Test your web build</h2>
+								<button type="button" id="btn-build-browse" class="btn btn-primary btn-xs">Browse ZIP</button>
+								<input type="file" id="build-file-input" accept=".zip,.sonix-web.zip,application/zip,application/x-zip-compressed,application/octet-stream" hidden>
+							</div>
+
+							<div class="build-dropzone" id="build-dropzone">
+								Drop a <strong>.sonix-web.zip</strong> or its <strong>Actions artifact ZIP</strong> here to boot it
+							</div>
+
+							<form class="build-url-row" id="build-url-form" novalidate>
+								<input type="url" id="build-url-input" spellcheck="false" autocapitalize="none" placeholder="https://.../sonix-v1-....sonix-web.zip" aria-label="Firmware bundle URL">
+								<button type="submit" id="btn-build-url" class="btn btn-soft btn-sm">Fetch</button>
+							</form>
+
+							<div class="build-hint">
+								For each revision, use the <code>sonix-v1-web-wasm</code> artifact from Actions or run <code>make -C sonix-player web-wasm-bundle</code>. Drop the rebuilt file again to test changes. A device update (<code>v1.upt</code>) is not a browser build. Only load bundles you trust.
+							</div>
+						</div>
+					</div>
+
+					<!-- Tab 1: Hardware & Power -->
+					<div class="tab-content" id="tab-hardware">
+						<!-- Battery & Charger Card -->
+						<div class="card">
+							<div class="card-head">
+								<h2>Battery &amp; Charger</h2>
+								<span class="card-badge" id="bat-readout">82%</span>
+							</div>
+
+							<div class="slider-row">
+								<input type="range" id="bat-slider" min="0" max="100" value="82">
+							</div>
+
+							<div class="chip-row" aria-label="Battery presets">
+								<button class="chip" data-bat-pct="3">3% Crit</button>
+								<button class="chip" data-bat-pct="15">15% Low</button>
+								<button class="chip" data-bat-pct="50">50%</button>
+								<button class="chip" data-bat-pct="85">85%</button>
+								<button class="chip" data-bat-pct="100">100%</button>
+							</div>
+
+							<div class="charger-grid" role="group" aria-label="Charger status">
+								<button class="mode-btn active" data-bat-status="Discharging">Discharging</button>
+								<button class="mode-btn" data-bat-status="Charging">Charging</button>
+								<button class="mode-btn" data-bat-status="Full">Full</button>
+								<button class="mode-btn" data-bat-status="Not charging">Plugged (Hold)</button>
+							</div>
+						</div>
+
+						<!-- SGM31324 RGB LED Telemetry Card -->
+						<div class="card">
+							<div class="card-head">
+								<h2>SGM31324 RGB LED</h2>
+								<span class="card-badge mono" id="led-mode-badge">OFF</span>
+							</div>
+							<div class="led-inspector">
+								<div class="led-preview-orb" id="led-inspector-orb"></div>
+								<div class="led-meta">
+									<div class="led-meta-row">
+										<span>Color</span>
+										<code id="led-hex">#000000</code>
+									</div>
+									<div class="led-meta-row">
+										<span>Current Steps (0&ndash;79)</span>
+										<code id="led-steps">R:0 G:0 B:0</code>
+									</div>
+									<div class="led-meta-row">
+										<span>Breath Timing</span>
+										<code id="led-timing">Steady</code>
+									</div>
+								</div>
+							</div>
+						</div>
+
+						<!-- Hardware Actions & Button Combos -->
+						<div class="card">
+							<div class="card-head">
+								<h2>Device Actions &amp; Combos</h2>
+							</div>
+							<div class="action-grid">
+								<button id="btn-hold-power" class="btn btn-soft" title="Simulate holding Power for 2.2s to open the real Power Menu">
+									Hold Power (2s)
+								</button>
+								<button id="btn-combo-shot" class="btn btn-soft" title="Simulate pressing Vol+ and Power together">
+									Vol+ &amp; Power Shot
+								</button>
+								<button id="btn-charge-screen" class="btn btn-soft" title="Boot into the offline charging screen (SONIX_CHARGE_SCREEN=1)">
+									Charge Screen
+								</button>
+								<button id="btn-reboot" class="btn btn-soft" title="Restart sonix_player_web cleanly">
+									Reboot V1
+								</button>
+								<button id="btn-power-toggle" class="btn btn-soft" title="Power off or boot the virtual V1">
+									Power Off
+								</button>
+								<button id="btn-reset-config" class="btn btn-danger-soft" title="Clear device_config.ini to test First-Boot Welcome & Language Setup">
+									First-Boot Reset
+								</button>
+							</div>
+						</div>
+
+						<!-- AirPods Telemetry Simulator -->
+						<div class="card">
+							<div class="card-head">
+								<h2>AirPods Telemetry</h2>
+								<label class="switch">
+									<input type="checkbox" id="airpods-enable">
+									<span class="switch-slider"></span>
+								</label>
+							</div>
+							<div class="airpods-controls" id="airpods-controls">
+								<div class="field-row">
+									<label for="airpods-model">Model</label>
+									<select id="airpods-model">
+										<option value="A3047">AirPods Pro 2 (USB-C)</option>
+										<option value="A2084">AirPods Pro</option>
+										<option value="A3055">AirPods 4 ANC</option>
+										<option value="A2564">AirPods 3</option>
+										<option value="A2096">AirPods Max</option>
+									</select>
+								</div>
+								<div class="mini-sliders">
+									<label>L <span id="ap-l-val">85%</span><input type="range" id="ap-l" min="0" max="100" value="85"></label>
+									<label>R <span id="ap-r-val">80%</span><input type="range" id="ap-r" min="0" max="100" value="80"></label>
+									<label>Case <span id="ap-c-val">65%</span><input type="range" id="ap-c" min="0" max="100" value="65"></label>
+								</div>
+							</div>
+						</div>
+					</div>
+
+					<!-- Tab 2: Virtual microSD & Screenshots -->
+					<div class="tab-content" id="tab-sd">
+						<div class="sd-toolbar">
+							<div class="sd-crumbs" id="sd-crumbs">/</div>
+							<div class="sd-actions">
+								<label class="btn btn-primary btn-sm upload-label">
+									Upload Files
+									<input type="file" id="sd-upload-input" multiple hidden>
+								</label>
+								<button id="btn-sd-refresh" class="btn btn-ghost btn-sm">Refresh</button>
+							</div>
+						</div>
+
+						<div class="sd-quick-dirs">
+							<button class="chip" data-sd-dir="">/ (root)</button>
+							<button class="chip" data-sd-dir="Music">Music</button>
+							<button class="chip" data-sd-dir="Screenshots">Screenshots</button>
+							<button class="chip" data-sd-dir="Notes">Notes</button>
+							<button class="chip" data-sd-dir="Books">Books</button>
+							<button class="chip" data-sd-dir="Themes">Themes</button>
+						</div>
+
+						<div class="sd-dropzone" id="sd-dropzone">
+							Drop audio (.mp3, .flac, .wav, .ogg, .m4a, .dsf), .epub, .gb/.gbc, or theme files here to copy onto the virtual microSD
+						</div>
+
+						<div class="sd-list" id="sd-list"></div>
+					</div>
+
+					<div class="tab-content" id="tab-remote" role="tabpanel" aria-labelledby="remote-tab-button">
+						<div class="card remote-card">
+							<h2>Live USB remote</h2>
+							<p>This controls a physical V1, not the emulator. Enable <strong>Developer options → ADB</strong> on the player, leave its microSD inserted, and connect with a USB data cable. Open this site directly in a WebUSB-capable browser. On Android, use USB host/OTG.</p>
+							<div class="remote-actions">
+								<button type="button" id="remote-connect" class="btn btn-primary btn-sm" disabled>Connect V1</button>
+								<button type="button" id="remote-disconnect" class="btn btn-ghost btn-sm" disabled>Disconnect</button>
+								<button type="button" id="remote-log" class="btn btn-ghost btn-sm" data-needs-usb disabled>Download debug log</button>
+							</div>
+							<p id="remote-status" role="status" aria-live="polite">Not connected. The editors also work offline.</p>
+							<small>Logs require <strong>Log to microSD</strong> and may contain private paths. Nothing is uploaded to the site.</small>
+						</div>
+						<div class="card remote-card">
+							<h2>Parametric EQ</h2>
+							<p>Select a band, then drag on the chart to set frequency and gain. Use the fields below for precise values. The preview uses 48 kHz and does not change playback.</p>
+							<svg id="remote-curve" viewBox="0 0 420 186" role="img" aria-label="Estimated 48 kHz PEQ response from 20 Hz to 20 kHz"></svg>
+							<div id="remote-bands" class="remote-actions" role="group" aria-label="Select EQ band"></div>
+							<div class="remote-fields">
+								<label>Enabled <input id="remote-band-on" type="checkbox"></label>
+								<label>Type <select id="remote-band-type"><option value="PK">Peak</option><option value="LSC">Low shelf</option><option value="HSC">High shelf</option><option value="LPQ">Low pass</option><option value="HPQ">High pass</option></select></label>
+								<label>Frequency (Hz) <input id="remote-band-freq" type="number" min="20" max="20000" step="1"></label>
+								<label>Gain (dB) <input id="remote-band-gain" type="number" min="-15" max="15" step="0.1"></label>
+								<label>Q <input id="remote-band-q" type="number" min="0.1" max="10" step="0.01"></label>
+								<label>Preamp (dB) <input id="remote-preamp" type="number" min="-15" max="6" step="0.1" value="0"></label>
+							</div>
+							<div class="remote-actions">
+								<label>Open local preset <input id="remote-peq-file" type="file" accept=".txt"></label>
+								<button type="button" id="remote-peq-list" class="btn btn-ghost btn-sm" data-needs-usb disabled>List V1 presets</button>
+								<select id="remote-peq-select" aria-label="V1 preset" data-needs-usb disabled><option value="">Choose a preset</option></select>
+								<button type="button" id="remote-peq-load" class="btn btn-ghost btn-sm" data-needs-usb disabled>Open V1 preset</button>
+							</div>
+							<label>New preset name <input id="remote-peq-name" type="text" maxlength="48" value="Browser PEQ"></label>
+							<div class="remote-actions">
+								<button type="button" id="remote-peq-export" class="btn btn-ghost btn-sm">Export APO file</button>
+								<button type="button" id="remote-peq-save" class="btn btn-primary btn-sm" data-needs-usb disabled>Save new preset to V1</button>
+							</div>
+							<small>Saved to <code>PEQ/</code>. Select the new preset on the player to apply it.</small>
+						</div>
+						<div class="card remote-card">
+							<h2>Tape Deck pad bank</h2>
+							<p>Choose local PCM WAVs for any of the 16 pads. Move samples between slots with the arrows; empty slots stay empty.</p>
+							<div id="remote-pads" class="remote-pads"></div>
+							<label>New kit name <input id="remote-kit-name" type="text" maxlength="48" value="Browser Kit"></label>
+							<div class="remote-actions"><button type="button" id="remote-kit-save" class="btn btn-primary btn-sm" data-needs-usb disabled>Save new kit to V1</button></div>
+							<small>On the V1, open <strong>Tape Deck → Pads → Kits → Load drum kit</strong>. This creates a kit, not a saved sequence.</small>
+						</div>
+						<div class="card remote-card">
+							<h2>Playlist editor</h2>
+							<p>Edit one track path per line. Use paths relative to the card root, such as <code>Music/Album/Track.flac</code>. Saving creates a new import file, not an edit to the V1 library database.</p>
+							<div class="remote-actions">
+								<label>Open local playlist <input id="remote-playlist-file" type="file" accept=".m3u,.m3u8"></label>
+								<button type="button" id="remote-playlist-list" class="btn btn-ghost btn-sm" data-needs-usb disabled>List V1 playlists &amp; backups</button>
+								<select id="remote-playlist-select" aria-label="V1 playlist file" data-needs-usb disabled><option value="">Choose a playlist file</option></select>
+								<button type="button" id="remote-playlist-load" class="btn btn-ghost btn-sm" data-needs-usb disabled>Open V1 playlist file</button>
+							</div>
+							<label>Playlist contents <textarea id="remote-playlist" rows="7" spellcheck="false" placeholder="Music/Album/Track.flac" maxlength="262144"></textarea></label>
+							<label>New playlist name <input id="remote-playlist-name" type="text" maxlength="48" value="Browser Playlist"></label>
+							<div class="remote-actions">
+								<button type="button" id="remote-playlist-export" class="btn btn-ghost btn-sm">Export M3U</button>
+								<button type="button" id="remote-playlist-save" class="btn btn-primary btn-sm" data-needs-usb disabled>Save new import file to V1</button>
+							</div>
+							<small>Use <strong>Playlists → Backup</strong> on the V1 to expose an existing library playlist, or <strong>Import</strong> to add a saved file to your library.</small>
+						</div>
+					</div>
+
+					<!-- Tab 3: Keyboard Shortcuts & Tips -->
+					<div class="tab-content" id="tab-shortcuts">
+						<div class="card">
+							<div class="card-head">
+								<h2>Keyboard &amp; Input Map</h2>
+							</div>
+							<div class="shortcut-list">
+								<div class="shortcut-row"><span>Power button (tap / hold)</span><kbd>P</kbd></div>
+								<div class="shortcut-row"><span>Volume Up / Down</span><span><kbd>&uarr;</kbd> / <kbd>&darr;</kbd> or <kbd>+</kbd> / <kbd>-</kbd></span></div>
+								<div class="shortcut-row"><span>Prev / Play-Pause / Next</span><span><kbd>&larr;</kbd> <kbd>Space</kbd> <kbd>&rarr;</kbd></span></div>
+								<div class="shortcut-row"><span>Browser PNG Screenshot</span><kbd>S</kbd></div>
+								<div class="shortcut-row"><span>Scroll lists on screen</span><span>Drag or Mouse Wheel</span></div>
+							</div>
+						</div>
+						<div class="card">
+							<div class="card-head">
+								<h2>Quick Test Ideas</h2>
+							</div>
+							<ul class="tips-list">
+								<li>Open <strong>Music</strong> &rarr; <strong>TempoTec Demo</strong> and tap a track (enable <strong>Audio: On</strong> in the top bar to hear real PCM output!).</li>
+								<li>Switch between the 44.1 kHz and 96 kHz demo tracks to see the real <strong>SGM31324 RGB LED</strong> change color &amp; the Hi-Res badge update.</li>
+								<li>Click <strong>Hold Power (2s)</strong> or hold the side <strong>PWR</strong> button to summon the V1 Power Menu.</li>
+								<li>Slide Battery to <strong>15%</strong> or switch Charger to <strong>Charging</strong> and watch both the topbar icon and the breathing RGB LED respond.</li>
+								<li>Try <strong>Settings &rarr; Buttons</strong> to test hardware button remapping, or <strong>Settings &rarr; Screen &rarr; Rotate 180&deg;</strong>.</li>
+							</ul>
+						</div>
+					</div>
+
+					<!-- Tab: Video Converter -->
+					<div class="tab-content" id="tab-video">
+						<div class="card">
+							<div class="card-head">
+								<h2>Video for TempoTec V1</h2>
+							</div>
+							<p class="hint">The Ingenic X1600 has no hardware H.264/HEVC video decoder. Sonix plays video by software-decoding <strong>MPEG-1 video + MP2 audio</strong> in an MPEG-PS <code>.mpg</code> container at the native <strong>320×240</strong> landscape resolution (rotated to the 240×320 panel during playback).</p>
+						</div>
+						<div class="card">
+							<div class="card-head">
+								<h2>One-Click ffmpeg Converter</h2>
+							</div>
+							<p class="hint">Convert any video to a V1-friendly <code>.mpg</code>. Requires <a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener">ffmpeg</a> installed on your computer.</p>
+							<div style="margin:8px 0;">
+								<div class="hint" style="margin-bottom:4px;"><strong>Recommended (320×240, 24 fps, good quality):</strong></div>
+								<pre id="vp-cmd-1" style="white-space:pre-wrap;word-break:break-all;background:rgba(0,0,0,.25);padding:10px;border-radius:8px;font-size:12px;line-height:1.4;margin:0;">ffmpeg -i input.mp4 -vf "scale=320:240:force_original_aspect_ratio=decrease,pad=320:240:(ow-iw)/2:(oh-ih)/2,fps=24" -c:v mpeg1video -q:v 6 -c:a mp2 -b:a 128k -ar 44100 -ac 2 output.mpg</pre>
+								<button class="btn btn-ghost btn-xs" type="button" onclick="navigator.clipboard.writeText(document.getElementById('vp-cmd-1').textContent)">Copy</button>
+							</div>
+							<div style="margin:8px 0;">
+								<div class="hint" style="margin-bottom:4px;"><strong>Smaller file (lower bitrate):</strong></div>
+								<pre id="vp-cmd-2" style="white-space:pre-wrap;word-break:break-all;background:rgba(0,0,0,.25);padding:10px;border-radius:8px;font-size:12px;line-height:1.4;margin:0;">ffmpeg -i input.mp4 -vf "scale=320:240:force_original_aspect_ratio=decrease,pad=320:240:(ow-iw)/2:(oh-ih)/2,fps=20" -c:v mpeg1video -b:v 600k -c:a mp2 -b:a 96k -ar 44100 -ac 2 output.mpg</pre>
+								<button class="btn btn-ghost btn-xs" type="button" onclick="navigator.clipboard.writeText(document.getElementById('vp-cmd-2').textContent)">Copy</button>
+							</div>
+							<ul class="tips-list">
+								<li>Copy the resulting <code>.mpg</code> to your microSD card and open it from <strong>Files</strong>.</li>
+								<li>Video plays in landscape (320×240). Double-tap the picture to switch to portrait; drag the bar on the panel edge to scrub.</li>
+								<li>Next/Previous seek ±30s and Play/Pause pauses; the volume keys keep their usual job.</li>
+								<li>Keep bitrates modest (≤1.5 Mbps video) for smooth software decode on the ~1 GHz MIPS CPU.</li>
+								<li>The video player itself needs the real panel framebuffer, so it runs on the V1 and not in this emulator.</li>
+							</ul>
+						</div>
+					</div>
+				</section>
+
+				<!-- Lower Panel: Always-Live Console Log Panel -->
+				<section class="panel log-panel" aria-label="Live Device Logs">
+					<div class="log-header">
+						<div class="log-title">
+							<h2>Live Logs</h2>
+							<span class="log-count" id="log-count">0</span>
+						</div>
+						<div class="log-controls">
+							<input type="search" id="log-filter" placeholder="Filter logs..." aria-label="Filter logs">
+							<label class="log-check"><input type="checkbox" id="log-autoscroll" checked>Follow</label>
+							<button id="btn-log-copy" class="btn btn-ghost btn-xs" title="Copy visible logs">Copy</button>
+							<button id="btn-log-clear" class="btn btn-ghost btn-xs" title="Clear logs">Clear</button>
+						</div>
+					</div>
+					<div class="log-stream-filters">
+						<button class="stream-chip active" data-stream="all">All</button>
+						<button class="stream-chip" data-stream="stdout">stdout</button>
+						<button class="stream-chip" data-stream="stderr">stderr</button>
+						<button class="stream-chip" data-stream="emu">emulator</button>
+						<button class="stream-chip" data-stream="build">build</button>
+					</div>
+					<div class="log-body" id="log-body" role="log" aria-live="off"></div>
+				</section>
+			</aside>
+		</main>
+
+		<!-- Mobile Bottom Navigation Bar (shown on <= 768px screens) -->
+		<nav class="mobile-nav" aria-label="Mobile view navigation">
+			<button type="button" class="mobile-nav-btn active" data-mobile-nav="device">
+				<span class="mobile-nav-icon" aria-hidden="true">&#x25AF;</span>
+				<span class="mobile-nav-label">V1</span>
+			</button>
+			<button type="button" class="mobile-nav-btn" data-mobile-nav="builds">
+				<span class="mobile-nav-icon" aria-hidden="true">&#x2B07;</span>
+				<span class="mobile-nav-label">Builds</span>
+			</button>
+			<button type="button" class="mobile-nav-btn" data-mobile-nav="hardware">
+				<span class="mobile-nav-icon" aria-hidden="true">&#x2699;</span>
+				<span class="mobile-nav-label">Hardware</span>
+			</button>
+			<button type="button" class="mobile-nav-btn" data-mobile-nav="sd">
+				<span class="mobile-nav-icon" aria-hidden="true">&#x25A4;</span>
+				<span class="mobile-nav-label">microSD</span>
+			</button>
+			<button type="button" class="mobile-nav-btn" data-mobile-nav="remote">
+				<span class="mobile-nav-icon" aria-hidden="true">&#x21C4;</span>
+				<span class="mobile-nav-label">USB</span>
+			</button>
+			<button type="button" class="mobile-nav-btn" data-mobile-nav="logs">
+				<span class="mobile-nav-icon" aria-hidden="true">&gt;_</span>
+				<span class="mobile-nav-label">Logs</span>
+			</button>
+			<a class="mobile-nav-btn mobile-nav-link" data-site-link href="../index.html" target="_blank" rel="noopener" aria-label="Open the Sonix Player showcase website">
+				<span class="mobile-nav-icon" aria-hidden="true">&#x2197;</span>
+				<span class="mobile-nav-label">Site</span>
+			</a>
+		</nav>
+	</div>
+
+	<!-- Screenshot Preview Modal -->
+	<div class="modal hidden" id="shot-modal" role="dialog" aria-modal="true" aria-label="Screenshot Preview">
+		<div class="modal-backdrop" id="shot-modal-backdrop"></div>
+		<div class="modal-card">
+			<div class="modal-head">
+				<h3 id="shot-modal-title">Screenshot</h3>
+				<button class="btn btn-ghost btn-xs" id="shot-modal-close">Close</button>
+			</div>
+			<div class="modal-body">
+				<img id="shot-modal-img" alt="Device screenshot preview">
+			</div>
+			<div class="modal-foot">
+				<a id="shot-modal-download" class="btn btn-primary btn-sm" download>Download PNG</a>
+			</div>
+		</div>
+	</div>
+
+	<!-- Hidden 1in CSS probe: how many millimetres the browser thinks a CSS pixel is -->
+	<div class="real-size-probe" id="real-size-probe" aria-hidden="true"></div>
+
+	<div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+	<script type="module" src="app.js?v=28"></script>
+	<script type="module" src="remote-ui.js"></script>
+</body>
+</html>

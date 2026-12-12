@@ -1,0 +1,1619 @@
+#include "settingsrow.h"
+
+// LVGL 9.2 made lv_event_t opaque and moved its fields here. This file swaps
+// e->user_data around a wrapped callback, which is a write, and there is no
+// public setter for it.
+#include "lvgl/src/misc/lv_event_private.h"
+
+#include "lvgl/lvgl.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "src/gui/board_profile.h"
+#include "src/gui/fonts/fonts.h"
+#include "src/gui/shell/icons.h"
+#include "src/gui/nowplaying/player.h"
+#include "src/gui/shell/switcher.h"
+#include "src/gui/shell/theme.h"
+#include "src/system/core/lang.h"
+
+// Regular dimensions. Compact values come from the board profile below.
+#define CORNER_BTN_SIZE 56
+#define CORNER_SLOT_GAP 6
+#define ROW_HEIGHT 100
+#define TOGGLE_SLIDER_OPEN_H 180
+
+static bool compact_rows(void) { return bp_is_tempotec_v1(); }
+static int row_height(void) { return compact_rows() ? 56 : ROW_HEIGHT; }
+static int toggle_slider_open_h(void) { return compact_rows() ? 112 : TOGGLE_SLIDER_OPEN_H; }
+
+int settingsrow_corner_button_size(gui_config_t *cfg) {
+	return cfg && cfg->screen_width < 320 ? 36 : CORNER_BTN_SIZE;
+}
+
+int settingsrow_corner_button_gap(gui_config_t *cfg) {
+	return cfg && cfg->screen_width < 320 ? 4 : CORNER_SLOT_GAP;
+}
+
+void settingsrow_place_corner_button(lv_obj_t *button, gui_config_t *cfg, int slot) {
+	if (!button || !cfg || slot < 0) {
+		return;
+	}
+	int size = settingsrow_corner_button_size(cfg);
+	int gap = settingsrow_corner_button_gap(cfg);
+	lv_obj_set_size(button, size, size);
+	lv_obj_align(button, LV_ALIGN_TOP_RIGHT, -cfg->padding - slot * (size + gap), cfg->padding + cfg->top_bar_height);
+}
+
+void settingsrow_scale_corner_icon(lv_obj_t *icon, gui_config_t *cfg) {
+	if (!icon || !cfg || cfg->screen_width >= 320) {
+		return;
+	}
+	// 192/256: the ~34 px sources become about 25 px, the size the Music
+	// page's gear settled on for the 240 px panel.
+	lv_image_set_scale(icon, 192);
+}
+
+// Stepped slider: a thin round track with a small mark on each intermediate
+// value. Slightly thicker than Adwaita's own trough: on a 480 px panel held at
+// arm's length, 6 px is a hairline with no room for the step marks.
+#define SLIDER_TRACK_HEIGHT 10
+#define SLIDER_TICK_WIDTH 3
+// Marks sit inside the track, so they are shorter than it and centred on it.
+#define SLIDER_TICK_HEIGHT 6
+// Past this many positions the marks stop helping: on a 400 px track forty
+// notches read as a dotted line, not a scale. Finer sliders (Soundfield width,
+// 0.00 to 2.00 in steps of 0.05) go without.
+#define SLIDER_TICK_MAX_STEPS 16
+#define ROW_RADIUS 12 // Adwaita boxed-list corner radius
+#define ROW_GAP 8
+
+// Every page heading, row name and card name goes through this file, so the
+// tr() calls live here rather than in thirty call sites. A name that is not a
+// known key (a user-typed preset, an SSID) comes back from tr() unchanged.
+static void fit_title(lv_obj_t *label, int width);
+
+// Every heading built here, so a change of text size can fit them again: the
+// step each one settled on was chosen at the old size. Its width is the
+// label's own, which is what both callers of fit_title() pass.
+#define SETTINGSROW_MAX_TITLES 160
+static lv_obj_t *titles[SETTINGSROW_MAX_TITLES];
+static int title_center_y[SETTINGSROW_MAX_TITLES];
+static int title_count;
+
+// A UTF-8 codepoint reader, used only to measure the visible ink of a dynamic
+// page heading. Titles such as Tidal's album and artist names change after the
+// page has been built; the label's line box stays the same while its glyphs do
+// not, so centring the box is not the same as centring the words.
+static uint32_t title_next_codepoint(const unsigned char **text) {
+	unsigned char a = *(*text)++;
+	if (a < 0x80) return a;
+	if ((a & 0xE0) == 0xC0 && (**text & 0xC0) == 0x80) {
+		uint32_t cp = ((uint32_t)(a & 0x1F) << 6) | (**text & 0x3F);
+		(*text)++;
+		return cp;
+	}
+	if ((a & 0xF0) == 0xE0 && (*text)[0] && (*text)[1] && ((*text)[0] & 0xC0) == 0x80 &&
+		((*text)[1] & 0xC0) == 0x80) {
+		uint32_t cp = ((uint32_t)(a & 0x0F) << 12) | ((uint32_t)((*text)[0] & 0x3F) << 6) | ((*text)[1] & 0x3F);
+		*text += 2;
+		return cp;
+	}
+	if ((a & 0xF8) == 0xF0 && (*text)[0] && (*text)[1] && (*text)[2] && ((*text)[0] & 0xC0) == 0x80 &&
+		((*text)[1] & 0xC0) == 0x80 && ((*text)[2] & 0xC0) == 0x80) {
+		uint32_t cp = ((uint32_t)(a & 0x07) << 18) | ((uint32_t)((*text)[0] & 0x3F) << 12) |
+					  ((uint32_t)((*text)[1] & 0x3F) << 6) | ((*text)[2] & 0x3F);
+		*text += 3;
+		return cp;
+	}
+	return 0xFFFD;
+}
+
+// Move only Y. Re-aligning with the label's current X as an offset can feed a
+// transformed coordinate back into a padded parent and shift the title sideways.
+static void align_title_ink(lv_obj_t *label, int center_y) {
+	if (!label) return;
+	const lv_font_t *font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+	const char *text = lv_label_get_text(label);
+	int line_height = lv_font_get_line_height(font);
+	int ink_top = line_height;
+	int ink_bottom = 0;
+	bool has_ink = false;
+
+	if (text) {
+		const unsigned char *p = (const unsigned char *)text;
+		while (*p) {
+			uint32_t cp = title_next_codepoint(&p);
+			lv_font_glyph_dsc_t glyph;
+			if (lv_font_get_glyph_dsc(font, &glyph, cp, 0) && glyph.box_h > 0) {
+				int top = line_height - font->base_line - glyph.box_h - glyph.ofs_y;
+				int bottom = top + glyph.box_h;
+				if (!has_ink || top < ink_top) ink_top = top;
+				if (!has_ink || bottom > ink_bottom) ink_bottom = bottom;
+				has_ink = true;
+			}
+		}
+	}
+	if (!has_ink) {
+		ink_top = 0;
+		ink_bottom = line_height;
+	}
+
+	int ink_center = (ink_top + ink_bottom) / 2;
+	int y = center_y - ink_center - lv_obj_get_style_pad_top(label, LV_PART_MAIN) -
+			lv_obj_get_style_border_width(label, LV_PART_MAIN);
+	lv_obj_set_y(label, y);
+}
+
+static void title_deleted_cb(lv_event_t *e) {
+	lv_obj_t *label = lv_event_get_target(e);
+	for (int i = 0; i < title_count; i++) {
+		if (titles[i] == label) {
+			int last = --title_count;
+			titles[i] = titles[last];
+			title_center_y[i] = title_center_y[last];
+			return;
+		}
+	}
+}
+
+static void refit_titles(void) {
+	for (int i = 0; i < title_count; i++) {
+		fit_title(titles[i], lv_obj_get_style_width(titles[i], LV_PART_MAIN));
+	}
+}
+
+// Beside the back button, not above it: the two read as one header row.
+int settingsrow_header_text_left(gui_config_t *cfg) {
+	if (!cfg) {
+		return 0;
+	}
+	int button = settingsrow_corner_button_size(cfg);
+	int air = cfg->screen_width < 320 ? 6 : 14;
+	return cfg->padding + button + air;
+}
+
+int settingsrow_header_text_top(gui_config_t *cfg) {
+	if (!cfg) {
+		return 0;
+	}
+	return cfg->top_bar_height + cfg->padding + (cfg->screen_width < 320 ? 6 : 10);
+}
+
+lv_obj_t *settingsrow_title(lv_obj_t *screen, gui_config_t *cfg, const char *text) {
+	lv_obj_t *label = lv_label_create(screen);
+	lv_label_set_text(label, tr(text));
+	lv_obj_add_style(label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(label, &font_ui_32, 0);
+	lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+
+	int button = settingsrow_corner_button_size(cfg);
+	int air = cfg->screen_width < 320 ? 6 : 14;
+	int left = settingsrow_header_text_left(cfg);
+	lv_obj_set_width(label, cfg->screen_width - left - cfg->padding - button - air);
+	// Always one line. LV_LABEL_LONG_DOT wraps first and puts the ellipsis at
+	// the end of the last line that fits, so a long album name would grow the
+	// header to two lines; pinning the height to one line makes it truncate
+	// instead.
+	lv_obj_set_height(label, lv_font_get_line_height(&font_ui_32));
+	fit_title(label, cfg->screen_width - left - cfg->padding - button - air);
+	lv_obj_align(label, LV_ALIGN_TOP_LEFT, left, settingsrow_header_text_top(cfg));
+	int center_y = cfg->top_bar_height + cfg->padding + button / 2;
+
+	if (title_count == 0) {
+		fonts_register_change(refit_titles);
+	}
+	if (title_count < SETTINGSROW_MAX_TITLES) {
+		titles[title_count] = label;
+		title_center_y[title_count] = center_y;
+		title_count++;
+		lv_obj_add_event_cb(label, title_deleted_cb, LV_EVENT_DELETE, NULL);
+	}
+
+	return label;
+}
+
+int settingsrow_content_top(gui_config_t *cfg) {
+	return cfg->top_bar_height + cfg->padding + settingsrow_corner_button_size(cfg) + cfg->padding;
+}
+
+// Pages built by settingsrow_page() stay alive while another screen is shown,
+// and their scroll offset is left alone on unload, so backing out of a setting
+// or a submenu returns to the exact row the user left. Entering the page
+// afresh from its parent is different: the list is marked with
+// switcher_mark_fresh_start(), and switch_screen() scrolls it to the top on a
+// forward step, so a page never opens wherever it was left the time before
+// (issue #398). A page that replaces its contents while away must preserve
+// and restore its own offset around rebuilds.
+lv_obj_t *settingsrow_page(lv_obj_t *screen, gui_config_t *cfg, const char *title) {
+	lv_obj_add_style(screen, &theme_style_screen, 0);
+
+	settingsrow_title(screen, cfg, title);
+
+	int top = settingsrow_content_top(cfg);
+
+	lv_obj_t *container = lv_obj_create(screen);
+	lv_obj_set_size(container, lv_pct(100), cfg->screen_height - top);
+	lv_obj_align(container, LV_ALIGN_TOP_LEFT, 0, top);
+	lv_obj_set_style_bg_opa(container, 0, 0);
+	lv_obj_set_style_border_width(container, 0, 0);
+	lv_obj_set_style_radius(container, 0, 0);
+	lv_obj_set_style_pad_hor(container, cfg->padding, 0);
+	lv_obj_set_style_pad_bottom(container, compact_rows() ? cfg->padding : 0, 0);
+	lv_obj_set_scroll_dir(container, LV_DIR_VER);
+	lv_obj_set_scrollbar_mode(container, LV_SCROLLBAR_MODE_AUTO);
+	lv_obj_set_flex_flow(container, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_gap(container, compact_rows() ? 4 : ROW_GAP, 0);
+	switcher_mark_fresh_start(container);
+
+	// Settings pages do not pull the player sheet in: a stray horizontal drag
+	// would drag it over the option being adjusted. The swipe-back gesture must
+	// still be able to start on the page body.
+	switcher_attach_back_gesture(container);
+
+	return container;
+}
+
+// Steps the heading font down instead of truncating it.
+//
+// Two corner buttons leave a track list 246 px, which is not enough for a
+// heading like "Tous les morceaux" at 32 px. The size steps down until the
+// words fit; only a name too long even at the smallest step (an album title out
+// of a tag, say) still gets the ellipsis.
+static void fit_title(lv_obj_t *label, int width) {
+	// Down to 24, because headings such as "Opzioni di visualizzazione" do not
+	// fit at 26 either, and an ellipsis in a page title tells the reader
+	// nothing.
+	static lv_font_t *const STEPS[] = {&font_ui_32, &font_ui_28, &font_ui_26, &font_ui_24};
+
+	// The text must be sized with the ellipsis out of the way: a
+	// LV_LABEL_LONG_DOT label does not keep the original string, so once LVGL
+	// has shortened it lv_label_get_text() returns the truncated form, which
+	// fits, and the step-down would never trigger. Setting the text to NULL is
+	// LVGL's own "restore and refresh" and puts the covered characters back;
+	// changing the long mode only asks for a refresh that has not happened yet
+	// when the text is read on the next line.
+	lv_label_set_text(label, NULL);
+
+	const char *text = lv_label_get_text(label);
+	if (!text || !text[0] || width <= 0) {
+		return;
+	}
+
+	for (size_t i = 0; i < sizeof(STEPS) / sizeof(STEPS[0]); i++) {
+		lv_point_t size;
+		lv_text_get_size(&size, text, STEPS[i], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		if (size.x <= width || i + 1 == sizeof(STEPS) / sizeof(STEPS[0])) {
+			lv_obj_set_style_text_font(label, STEPS[i], 0);
+			lv_obj_set_height(label, lv_font_get_line_height(STEPS[i]));
+			break;
+		}
+	}
+}
+
+// The same treatment as fit_title(), for a row name.
+//
+// Needed by verbose languages: the German "Auf Werkseinstellungen
+// zuruecksetzen" reaches the card's inner edge exactly at 24 px, so any
+// slightly longer entry is cut off by the border.
+//
+// Anything that already fits is left alone: the size drops only when needed,
+// like the page title, so rows in other languages are untouched.
+static void fit_row_label(lv_obj_t *label, int32_t width) {
+	// The 240-pixel V1 sometimes has both a translated row name and a live
+	// value (the Bluetooth adapter name) on the same line. The regular 24/22/20
+	// sequence can still be wider than the space left beside that value, so
+	// compact rows get smaller steps too. They are only used when needed.
+	static lv_font_t *const REGULAR_STEPS[] = {&font_ui_24, &font_ui_22, &font_ui_20};
+	static lv_font_t *const COMPACT_STEPS[] = {&font_ui_24, &font_ui_22, &font_ui_20, &font_ui_18, &font_ui_16,
+												  &font_ui_14};
+	lv_font_t *const *steps = compact_rows() ? COMPACT_STEPS : REGULAR_STEPS;
+	const size_t count = compact_rows() ? sizeof(COMPACT_STEPS) / sizeof(COMPACT_STEPS[0])
+												 : sizeof(REGULAR_STEPS) / sizeof(REGULAR_STEPS[0]);
+
+	const char *text = lv_label_get_text(label);
+	if (!text || !text[0] || width <= 0) {
+		return;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		lv_point_t size;
+		lv_text_get_size(&size, text, steps[i], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		if (size.x <= width || i + 1 == count) {
+			// Only when it actually changes: setting the same font again
+			// retriggers layout, and this runs from a layout event.
+			if (lv_obj_get_style_text_font(label, LV_PART_MAIN) != steps[i]) {
+				lv_obj_set_style_text_font(label, steps[i], 0);
+			}
+			return;
+		}
+	}
+}
+
+// Space left between the row name and whatever sits to its right.
+#define ROW_LABEL_GAP 12
+// The most leading icons alive at once. Twenty-five of them are built to
+// stay: eight on the Settings page (Developer options is the last of them),
+// seven on Subsonic's home and server pages, and five apiece on the
+// function-glyph Streaming and More lists, which the V1 builds alongside
+// the grids.
+// On top of those, a Subsonic browse page lists up to two hundred rows and
+// puts an icon on every one, so anything short of 225 leaves part of that
+// page plain -- at 24 it was the Developer options row, the twenty-fifth
+// built, that came up without its terminal. A slot is a dozen bytes on the
+// device, so the headroom costs little.
+#define SETTINGSROW_MAX_LEADING_ICONS 256
+
+typedef struct {
+	lv_obj_t *row;
+	lv_obj_t *icon;
+	theme_semantic_t tone;
+	bool accent;
+} settingsrow_leading_icon_t;
+
+typedef struct {
+	lv_obj_t *row;
+	lv_obj_t *label;
+} settingsrow_caption_t;
+
+static settingsrow_leading_icon_t leading_icons[SETTINGSROW_MAX_LEADING_ICONS];
+static settingsrow_caption_t captions[24];
+static int leading_icon_count;
+static int caption_count;
+static bool settingsrow_refresh_registered;
+static void fit_row(lv_obj_t *row);
+static void settingsrow_refresh_theme(void);
+
+static lv_obj_t *settingsrow_leading_icon(lv_obj_t *row) {
+	for (int i = 0; i < leading_icon_count; i++) {
+		if (leading_icons[i].row == row) {
+			return leading_icons[i].icon;
+		}
+	}
+	return NULL;
+}
+
+static bool settingsrow_icon_is_accent(lv_obj_t *row) {
+    for (int i = 0; i < leading_icon_count; i++)
+        if (leading_icons[i].row == row) return leading_icons[i].accent;
+    return false;
+}
+
+static lv_obj_t *settingsrow_caption(lv_obj_t *row) {
+	for (int i = 0; i < caption_count; i++) {
+		if (captions[i].row == row) {
+			return captions[i].label;
+		}
+	}
+	return NULL;
+}
+
+// How tall a wrapped description really is, capped at the three lines a row
+// has room for. Reserving all three for a one-line caption left short rows
+// top-heavy: the name and description sat above the middle while the icon and
+// chevron stayed centred on the card. Measuring the text lets the whole stack
+// move down instead.
+static int32_t caption_wrapped_height(lv_obj_t *caption, int32_t width) {
+	int32_t line_h = lv_font_get_line_height(&font_ui_14);
+	const char *text = caption ? lv_label_get_text(caption) : NULL;
+	if (!text || !text[0] || width <= 0) {
+		return line_h;
+	}
+
+	lv_point_t size;
+	lv_text_get_size(&size, text, &font_ui_14,
+					 lv_obj_get_style_text_letter_space(caption, LV_PART_MAIN), 0, width,
+					 LV_TEXT_FLAG_NONE);
+	// Explicit MIN/MAX rather than LV_CLAMP: its argument order has changed
+	// across the LVGL versions this tree has been built against.
+	return LV_MAX(line_h, LV_MIN(size.y, 3 * line_h));
+}
+
+static void settingsrow_register_refresh(void) {
+	if (!settingsrow_refresh_registered) {
+		theme_register_refresh(settingsrow_refresh_theme);
+		settingsrow_refresh_registered = true;
+	}
+}
+
+// A row's real width is known only after the column layout has placed it, not
+// while it is being built.
+static void fit_row(lv_obj_t *row) {
+	if (!row || lv_obj_get_child_count(row) == 0) {
+		return;
+	}
+
+	lv_obj_t *label = lv_obj_get_child(row, 0);
+	if (!label || !lv_obj_check_type(label, &lv_label_class)) {
+		return;
+	}
+
+	int32_t avail = lv_obj_get_content_width(row);
+
+	// The right side holds either the chevron or the value, and neither space
+	// belongs to the name. The value counts as much as the chevron: a name like
+	// Longer translated names can run into the value beside them at 24 px.
+	lv_obj_t *right = lv_obj_get_child(row, 1);
+	// Plain toggle rows reserve the switch using right padding on their label.
+	// Pill-card headers are flex rows and have no such padding, so their switch
+	// still needs an explicit width reservation.
+	bool switch_right = right && lv_obj_check_type(right, &lv_switch_class) &&
+		lv_obj_get_style_pad_right(label, LV_PART_MAIN) > 0;
+	if (right && !switch_right) {
+		avail -= lv_obj_get_width(right) + ROW_LABEL_GAP;
+	}
+
+	// Leading icons are appended after the normal row children, preserving the
+	// existing name/value/chevron child indices used throughout the settings UI.
+	// Function-glyph icons reserve width only in those themes; accent icons
+	// reserve it everywhere so their labels never run underneath the glyph.
+	lv_obj_t *leading = settingsrow_leading_icon(row);
+	int32_t leading_width = (theme_uses_function_glyphs() || settingsrow_icon_is_accent(row)) && leading ? lv_obj_get_width(leading) + ROW_LABEL_GAP : 0;
+	avail -= leading_width;
+
+	lv_obj_t *caption = settingsrow_caption(row);
+	bool captioned = caption && compact_rows() && theme_uses_function_glyphs();
+	if (caption) {
+		lv_obj_set_hidden(caption, !captioned);
+	}
+	if (captioned) {
+		// Translated descriptions can exceed a single V1 line. Give them up to
+		// three wrapped lines, but only as many as the words actually use, and
+		// centre the name-plus-description stack on the row. A short caption
+		// such as "Remote · controls" then lines up with the icon and chevron
+		// instead of sitting high above them.
+		int32_t text_width = LV_MAX(1, avail);
+		int32_t name_h = lv_font_get_line_height(&font_ui_18);
+		int32_t caption_h = caption_wrapped_height(caption, text_width);
+		int32_t stack_h = name_h + 7 + caption_h;
+
+		// Keep the usual three-line card, but grow it if a theme's button
+		// padding leaves less content height than the words need. Compute the
+		// wanted height from the row's padding so the style/size-changed event
+		// caused by changing it cannot put it back and fire forever.
+		int32_t row_h = lv_obj_get_height(row);
+		int32_t row_pad = LV_MAX(0, row_h - lv_obj_get_content_height(row));
+		int32_t wanted_h = LV_MAX(76, stack_h + 8 + row_pad);
+		if (row_h != wanted_h) {
+			lv_obj_set_height(row, wanted_h);
+		}
+		int32_t content_h = lv_obj_get_content_height(row);
+		int32_t top = LV_MAX(4, (content_h - stack_h) / 2);
+
+		lv_obj_set_style_text_font(label, &font_ui_18, 0);
+		lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+		lv_obj_set_style_text_line_space(label, 0, 0);
+		lv_obj_set_width(label, text_width);
+		lv_obj_set_height(label, name_h);
+		lv_obj_align(label, LV_ALIGN_TOP_LEFT, leading_width, top);
+
+		lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
+		lv_obj_set_style_text_line_space(caption, 0, 0);
+		lv_obj_set_width(caption, text_width);
+		lv_obj_set_height(caption, caption_h);
+		lv_obj_align(caption, LV_ALIGN_TOP_LEFT, leading_width, top + name_h + 7);
+		return;
+	}
+
+	if (caption) {
+		lv_obj_set_height(row, row_height());
+		lv_obj_set_style_text_font(label, &font_ui_24, 0);
+	}
+	lv_obj_align(label, LV_ALIGN_LEFT_MID, leading_width, 0);
+	if (switch_right) {
+		// Toggle cards already reserve the switch with right padding on the
+		// label. Keep that reservation and only reduce its width for the glyph.
+		lv_obj_set_width(label, LV_MAX(1, avail));
+		return;
+	}
+	fit_row_label(label, avail);
+}
+
+static void row_resized_cb(lv_event_t *e) { fit_row(lv_event_get_target(e)); }
+
+// The value can change after the row is built (versions, free card space), and
+// changing it changes how much width is left for the name.
+static void row_value_resized_cb(lv_event_t *e) { fit_row((lv_obj_t *)lv_event_get_user_data(e)); }
+
+// Reduces the heading width on pages that keep more than one control in the
+// top right corner.
+//
+// settingsrow_title() reserves room for exactly one button, which is not enough
+// for the Music page (four) or for a track list (up to three): a long heading
+// runs straight under the buttons.
+void settingsrow_title_corner_slots(lv_obj_t *title, gui_config_t *cfg, int buttons) {
+	if (!title || buttons < 0) {
+		return;
+	}
+	int button = settingsrow_corner_button_size(cfg);
+	int gap = settingsrow_corner_button_gap(cfg);
+	int air = cfg->screen_width < 320 ? 6 : 14;
+	int left = cfg->padding + button + air;
+	// Zero is a real answer and not "leave it alone": a page with no corner
+	// buttons gets the whole width, which is the difference between a heading
+	// that reads and one that ends in an ellipsis.
+	int reserved = buttons > 0 ? buttons * button + (buttons - 1) * gap : 0;
+	int width = cfg->screen_width - left - cfg->padding - reserved - air;
+	if (width < 1) {
+		width = 1;
+	}
+	lv_obj_set_width(title, width);
+	fit_title(title, width);
+}
+
+void settingsrow_title_realign(lv_obj_t *title) {
+	if (!title) {
+		return;
+	}
+	for (int i = 0; i < title_count; i++) {
+		if (titles[i] == title) {
+			align_title_ink(title, title_center_y[i]);
+			return;
+		}
+	}
+}
+
+// Returns the heading settingsrow_page() created, for pages whose title is not
+// fixed text. Found by class rather than by index, so callers do not depend on
+// the order in which this file creates children.
+lv_obj_t *settingsrow_page_title(lv_obj_t *screen) {
+	uint32_t count = lv_obj_get_child_count(screen);
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *child = lv_obj_get_child(screen, (int32_t)i);
+		if (lv_obj_check_type(child, &lv_label_class)) {
+			return child;
+		}
+	}
+	return NULL;
+}
+
+// Every option card this file has built (toggles, sliders, pills), so a theme
+// change can give them the same edge treatment as the navigation rows. Pages
+// build their cards once and keep them.
+#define SETTINGSROW_MAX_CARDS 128
+static lv_obj_t *built_cards[SETTINGSROW_MAX_CARDS];
+static int built_card_count;
+
+// The root menus (Settings, and any other page that asks) stay edge-free under
+// Liquid Glass; every submenu boxes its rows and cards with the glass rim, so
+// a page never mixes bordered and borderless tiles. Screens live for the whole
+// run, so the registry never shrinks.
+#define SETTINGSROW_MAX_FLAT_PAGES 4
+static lv_obj_t *flat_pages[SETTINGSROW_MAX_FLAT_PAGES];
+static int flat_page_count;
+
+void settingsrow_set_flat_page(lv_obj_t *screen) {
+	if (!screen) {
+		return;
+	}
+	for (int i = 0; i < flat_page_count; i++) {
+		if (flat_pages[i] == screen) {
+			return;
+		}
+	}
+	if (flat_page_count < SETTINGSROW_MAX_FLAT_PAGES) {
+		flat_pages[flat_page_count++] = screen;
+	}
+}
+
+// Whether a row/card on this page draws without its glass rim. The flat
+// themes keep the compact-layout rule they have always had; Liquid Glass
+// boxes every submenu and leaves only the registered root menus flat.
+static bool settingsrow_edges_flat(lv_obj_t *obj) {
+	if (!theme_is_liquid_glass()) {
+		return compact_rows() && theme_uses_function_glyphs();
+	}
+	lv_obj_t *screen = lv_obj_get_screen(obj);
+	for (int i = 0; i < flat_page_count; i++) {
+		if (flat_pages[i] == screen) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void settingsrow_card_deleted_cb(lv_event_t *e) {
+	lv_obj_t *card = lv_event_get_target(e);
+	for (int i = 0; i < built_card_count; i++) {
+		if (built_cards[i] == card) {
+			built_cards[i] = built_cards[--built_card_count];
+			return;
+		}
+	}
+}
+
+// The navigation rows are buttons whose boxed/flat treatment follows the
+// theme (settingsrow_update_edges); the option cards must match them or a
+// toggle row keeps a bright glass rim while every row beside it is flat --
+// the white border the System page's Update notifications tile showed. Only
+// the outline is touched: a card's border stays zeroed in every theme, so the
+// flat themes keep the edge-free cards they have always had.
+static void settingsrow_card_edges(lv_obj_t *card, bool flat) {
+	if (!card) {
+		return;
+	}
+	if (flat) {
+		lv_obj_set_style_outline_width(card, 0, 0);
+	} else {
+		lv_obj_remove_local_style_prop(card, LV_STYLE_OUTLINE_WIDTH, 0);
+	}
+}
+
+// Shared shell for the richer rows: the same card, tall enough for a control
+// underneath the name.
+static lv_obj_t *make_card(lv_obj_t *parent, const char *name, lv_obj_t **value_out, int height) {
+	lv_obj_t *card = lv_obj_create(parent);
+	lv_obj_set_width(card, lv_pct(100));
+	lv_obj_set_height(card, height);
+	lv_obj_add_style(card, &theme_style_card, 0);
+	lv_obj_set_style_radius(card, compact_rows() ? bp_tile_radius() : ROW_RADIUS, 0);
+	lv_obj_set_style_border_width(card, 0, 0);
+	lv_obj_set_style_shadow_width(card, 0, 0);
+	settingsrow_card_edges(card, settingsrow_edges_flat(card));
+	if (built_card_count < SETTINGSROW_MAX_CARDS) {
+		built_cards[built_card_count++] = card;
+		lv_obj_add_event_cb(card, settingsrow_card_deleted_cb, LV_EVENT_DELETE, NULL);
+	}
+	lv_obj_set_style_pad_hor(card, compact_rows() ? 8 : 20, 0);
+	lv_obj_set_style_pad_ver(card, compact_rows() ? 8 : 14, 0);
+	lv_obj_set_scrollable(card, false);
+	// As on the plain rows, presses on the card body reach the page container
+	// so the swipe-back drag can start on a toggle or slider card too; the
+	// control inside keeps its own presses.
+	lv_obj_set_event_bubble(card, true);
+
+	lv_obj_t *label = lv_label_create(card);
+	lv_label_set_text(label, tr(name));
+	lv_obj_add_style(label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(label, &font_ui_24, 0);
+	lv_obj_align(label, LV_ALIGN_TOP_LEFT, 0, 0);
+
+	if (value_out) {
+		*value_out = lv_label_create(card);
+		lv_obj_add_style(*value_out, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(*value_out, &font_ui_24, 0);
+		lv_obj_align(*value_out, LV_ALIGN_TOP_RIGHT, 0, 0);
+	}
+
+	return card;
+}
+
+// Every stepped slider this file has built, so a theme change can repaint
+// their knob rings: the ring colour depends on the theme, and these pages are
+// built once at startup.
+#define SETTINGSROW_MAX_SLIDERS 16
+static lv_obj_t *built_sliders[SETTINGSROW_MAX_SLIDERS];
+static int built_slider_count;
+
+static void settingsrow_update_edges(lv_obj_t *row, bool flat) {
+	if (!row) {
+		return;
+	}
+	if (flat) {
+		lv_obj_set_style_border_width(row, 0, 0);
+		lv_obj_set_style_outline_width(row, 0, 0);
+	} else {
+		lv_obj_remove_local_style_prop(row, LV_STYLE_BORDER_WIDTH, 0);
+		lv_obj_remove_local_style_prop(row, LV_STYLE_OUTLINE_WIDTH, 0);
+	}
+}
+
+static void settingsrow_refresh_theme(void) {
+	for (int i = 0; i < built_slider_count; i++) {
+		theme_apply_slider_knob(built_sliders[i]);
+	}
+
+	bool function_glyphs = theme_uses_function_glyphs();
+	for (int i = 0; i < built_card_count; i++) {
+		settingsrow_card_edges(built_cards[i], settingsrow_edges_flat(built_cards[i]));
+	}
+	for (int i = 0; i < leading_icon_count; i++) {
+		lv_obj_t *row = leading_icons[i].row;
+		lv_obj_t *icon = leading_icons[i].icon;
+		if (!row || !icon) {
+			continue;
+		}
+		// Navigation rows are buttons whose flat/boxed treatment changes by
+		// theme. Option cards set their own edge styles and should keep them.
+		if (lv_obj_check_type(row, &lv_button_class)) {
+			settingsrow_update_edges(row, settingsrow_edges_flat(row));
+		}
+		bool accent = leading_icons[i].accent;
+		lv_obj_set_hidden(icon, !function_glyphs && !accent);
+		lv_obj_t *label = lv_obj_get_child(row, 0);
+		if (label && lv_obj_check_type(label, &lv_label_class)) {
+			lv_obj_set_style_text_font(label, &font_ui_24, 0);
+		}
+		if (function_glyphs || accent) {
+			lv_obj_set_style_image_recolor(icon, accent ? theme()->accent : theme_semantic_color(leading_icons[i].tone), 0);
+			lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+		} else {
+			lv_obj_remove_local_style_prop(icon, LV_STYLE_IMAGE_RECOLOR, 0);
+			lv_obj_remove_local_style_prop(icon, LV_STYLE_IMAGE_RECOLOR_OPA, 0);
+		}
+		fit_row(row);
+	}
+	for (int i = 0; i < caption_count; i++) {
+		if (captions[i].row && captions[i].label) {
+			fit_row(captions[i].row);
+		}
+	}
+}
+
+// The Adwaita slider shared by every card that carries one: thin round trough,
+// accent fill, plain white knob lifted by a shadow.
+static lv_obj_t *make_slider(lv_obj_t *card, int steps, lv_event_cb_t cb) {
+	lv_obj_t *slider = lv_slider_create(card);
+	lv_obj_set_width(slider, compact_rows() ? lv_pct(92) : lv_pct(96));
+	lv_obj_set_height(slider, SLIDER_TRACK_HEIGHT);
+	lv_slider_set_range(slider, 0, steps > 1 ? steps - 1 : 1);
+
+	// With a 0..steps-1 range the slider lands on whole steps: the value is an
+	// index into a list of choices, not a continuous number.
+	lv_slider_set_mode(slider, LV_SLIDER_MODE_NORMAL);
+
+	// The trough must read against the card it sits on: surface_pressed is
+	// nearly the card colour itself, so a mid grey derived from the secondary
+	// text is used instead, which works in both themes.
+	//
+	// Shared styles rather than hand-set colours: a colour set here would freeze
+	// the accent that was live when the page was built, and these pages are
+	// built once at startup.
+	lv_obj_add_style(slider, &theme_style_slider_track, LV_PART_MAIN);
+
+	lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	lv_obj_add_style(slider, &theme_style_accent_bg, LV_PART_INDICATOR);
+
+	lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	lv_obj_set_style_bg_color(slider, lv_color_white(), LV_PART_KNOB);
+	theme_apply_slider_knob(slider);
+	if (built_slider_count < SETTINGSROW_MAX_SLIDERS) {
+		settingsrow_register_refresh();
+		built_sliders[built_slider_count++] = slider;
+	}
+	lv_obj_set_style_pad_all(slider, compact_rows() ? 5 : 8, LV_PART_KNOB);
+	lv_obj_set_style_shadow_width(slider, 8, LV_PART_KNOB);
+	lv_obj_set_style_shadow_opa(slider, LV_OPA_30, LV_PART_KNOB);
+	lv_obj_set_style_shadow_color(slider, lv_color_black(), LV_PART_KNOB);
+	lv_obj_set_style_shadow_offset_y(slider, 1, LV_PART_KNOB);
+
+	if (cb) {
+		lv_obj_add_event_cb(slider, cb, LV_EVENT_VALUE_CHANGED, NULL);
+	}
+	return slider;
+}
+
+// A mark on every value the slider can stop on except the two ends, which the
+// track itself already shows. The slider must already be laid out, since the
+// marks are positioned from its geometry.
+static void make_ticks(lv_obj_t *parent, lv_obj_t *slider, int steps, int y) {
+	int track_x = lv_obj_get_x(slider);
+	int track_w = lv_obj_get_width(slider);
+
+	if (steps > SLIDER_TICK_MAX_STEPS) {
+		return;
+	}
+
+	for (int i = 1; i < steps - 1; i++) {
+		lv_obj_t *tick = lv_obj_create(parent);
+		lv_obj_set_size(tick, SLIDER_TICK_WIDTH, SLIDER_TICK_HEIGHT);
+		lv_obj_set_pos(tick, track_x + ((track_w - SLIDER_TICK_WIDTH) * i) / (steps - 1), y);
+		lv_obj_set_style_radius(tick, LV_RADIUS_CIRCLE, 0);
+		// Inside the track, so they read as notches on the scale rather than a
+		// second row of dots below it: a light mark visible on the accent fill
+		// and on the grey trough alike.
+		lv_obj_set_style_bg_color(tick, lv_color_white(), 0);
+		lv_obj_set_style_bg_opa(tick, LV_OPA_60, 0);
+		lv_obj_set_style_border_width(tick, 0, 0);
+		lv_obj_set_clickable(tick, false);
+		lv_obj_set_scrollable(tick, false);
+	}
+}
+
+lv_obj_t *settingsrow_slider(lv_obj_t *parent, const char *name, int steps, lv_obj_t **value_out,
+							 lv_obj_t **slider_out, lv_event_cb_t cb) {
+	lv_obj_t *card = make_card(parent, name, value_out, compact_rows() ? 84 : 140);
+
+	// A compact card cannot keep the regular side-by-side heading widths: a
+	// translated title such as French "Extinction de l'écran" runs beneath its
+	// value. Give the title a two-line column and the value its own right-aligned
+	// column. This keeps the slider below both without changing the larger
+	// players' original layout.
+	if (compact_rows() && value_out && *value_out) {
+		lv_obj_t *label = lv_obj_get_child(card, 0);
+		lv_obj_t *value = *value_out;
+		const lv_font_t *compact_font = &font_ui_18;
+		int line_h = lv_font_get_line_height(compact_font);
+
+		lv_obj_set_style_text_font(label, compact_font, 0);
+		lv_obj_set_style_text_line_space(label, 0, 0);
+		lv_obj_set_width(label, lv_pct(54));
+		lv_obj_set_height(label, line_h * 2);
+		lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+
+		lv_obj_set_style_text_font(value, compact_font, 0);
+		lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
+		lv_obj_set_width(value, lv_pct(38));
+		lv_obj_set_height(value, line_h);
+		lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+	}
+
+	lv_obj_t *slider = make_slider(card, steps, cb);
+	lv_obj_align(slider, LV_ALIGN_BOTTOM_MID, 0, compact_rows() ? -8 : -18);
+
+	lv_obj_update_layout(card);
+	make_ticks(card, slider, steps, lv_obj_get_y(slider) + (SLIDER_TRACK_HEIGHT - SLIDER_TICK_HEIGHT) / 2);
+
+	if (slider_out) {
+		*slider_out = slider;
+	}
+	return card;
+}
+
+// The switch and the gap the name must not reach into. 68 is the switch, 16 is
+// the space between the two.
+#define TOGGLE_RESERVED (68 + 16)
+
+lv_obj_t *settingsrow_toggle(lv_obj_t *parent, const char *name, lv_obj_t **switch_out, lv_event_cb_t cb) {
+	lv_obj_t *card = make_card(parent, name, NULL, row_height());
+
+	// The name sits on the row midline like every other option row; pages that
+	// add a subtitle move it up themselves.
+	lv_obj_t *label = lv_obj_get_child(card, 0);
+	lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
+
+	// And it stops before the switch: a label free to be as wide as its text
+	// runs under the switch and off the right edge of the card as soon as a
+	// name is a whole sentence. Two lines are the most a row of this height
+	// holds, which is enough for every name in every language the player ships.
+	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(label, lv_pct(100));
+	lv_obj_set_style_max_width(label, lv_pct(100), 0);
+	lv_obj_set_style_pad_right(label, compact_rows() ? 60 : TOGGLE_RESERVED, 0);
+
+	lv_obj_t *toggle = lv_switch_create(card);
+	lv_obj_set_size(toggle, compact_rows() ? 48 : 68, compact_rows() ? 28 : 36);
+	lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, 0, 0);
+	// Shared theme styles rather than colours frozen at creation: a hand-set
+	// colour would keep the palette the row was built under, leaving off-toggles
+	// white after a switch to the dark theme.
+	theme_apply_switch(toggle);
+	lv_obj_add_event_cb(toggle, cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+	if (switch_out) {
+		*switch_out = toggle;
+	}
+	return card;
+}
+
+// The parts of a toggle+slider card, stored on the card itself so expanding
+// and collapsing it is one call rather than six.
+typedef struct {
+	lv_obj_t *name;
+	lv_obj_t *toggle;
+	lv_obj_t *value;
+	lv_obj_t *slider;
+	lv_obj_t *ticks; // step marks in one box, so they hide as a group
+	int closed_h;
+	int open_h;
+} toggle_slider_t;
+
+void settingsrow_toggle_slider_expanded(lv_obj_t *card, bool expanded) {
+	toggle_slider_t *ts = card ? lv_obj_get_user_data(card) : NULL;
+	if (!ts) {
+		return;
+	}
+
+	if (expanded) {
+		lv_obj_set_height(card, ts->open_h);
+		lv_obj_set_hidden(ts->slider, false);
+		lv_obj_set_hidden(ts->ticks, false);
+		lv_obj_set_hidden(ts->value, false);
+		// Name and switch move up to the card's first line to make room for
+		// the slider below them.
+		lv_obj_align(ts->name, LV_ALIGN_TOP_LEFT, 0, 0);
+		lv_obj_align(ts->toggle, LV_ALIGN_TOP_RIGHT, 0, -4);
+	} else {
+		lv_obj_set_height(card, ts->closed_h);
+		lv_obj_set_hidden(ts->slider, true);
+		lv_obj_set_hidden(ts->ticks, true);
+		lv_obj_set_hidden(ts->value, true);
+		// Back to an ordinary toggle row.
+		lv_obj_align(ts->name, LV_ALIGN_LEFT_MID, 0, 0);
+		lv_obj_align(ts->toggle, LV_ALIGN_RIGHT_MID, 0, 0);
+	}
+}
+
+lv_obj_t *settingsrow_toggle_slider(lv_obj_t *parent, const char *name, int steps, lv_obj_t **switch_out,
+									lv_obj_t **value_out, lv_obj_t **slider_out, lv_event_cb_t toggle_cb,
+									lv_event_cb_t slider_cb) {
+	// Built at its open height so the slider and its marks land in the right
+	// places; the caller collapses it afterwards if the switch is off. The
+	// value sits under the name rather than beside it, because the switch
+	// already owns the top right corner.
+	lv_obj_t *card = make_card(parent, name, NULL, toggle_slider_open_h());
+
+	lv_obj_t *name_label = lv_obj_get_child(card, 0);
+	lv_obj_align(name_label, LV_ALIGN_TOP_LEFT, 0, 0);
+
+	lv_obj_t *toggle = lv_switch_create(card);
+	lv_obj_set_size(toggle, compact_rows() ? 48 : 68, compact_rows() ? 28 : 36);
+	lv_obj_align(toggle, LV_ALIGN_TOP_RIGHT, 0, compact_rows() ? -2 : -4);
+	theme_apply_switch(toggle);
+	lv_obj_add_event_cb(toggle, toggle_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+	lv_obj_t *value = lv_label_create(card);
+	lv_obj_add_style(value, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(value, &font_ui_22, 0);
+	lv_obj_align(value, LV_ALIGN_TOP_LEFT, 0, compact_rows() ? 28 : 42);
+
+	lv_obj_t *slider = make_slider(card, steps, slider_cb);
+	lv_obj_align(slider, LV_ALIGN_BOTTOM_MID, 0, -10);
+	lv_obj_set_ext_click_area(slider, compact_rows() ? 12 : 20);
+
+	// Step marks as on the plain slider card; without them the control stops
+	// reading as a slider with a handful of positions. They go in a
+	// transparent box of their own so the card can hide them as a group.
+	lv_obj_update_layout(card);
+
+	lv_obj_t *ticks = lv_obj_create(card);
+	lv_obj_set_size(ticks, lv_obj_get_width(slider), SLIDER_TICK_HEIGHT);
+	// Centred on the track, like settingsrow_slider: parked below the trough
+	// instead, the marks would be left floating under the slider on a card that
+	// expands and collapses.
+	lv_obj_set_pos(ticks, lv_obj_get_x(slider), lv_obj_get_y(slider) + (SLIDER_TRACK_HEIGHT - SLIDER_TICK_HEIGHT) / 2);
+	lv_obj_set_style_bg_opa(ticks, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(ticks, 0, 0);
+	lv_obj_set_style_pad_all(ticks, 0, 0);
+	lv_obj_set_scrollable(ticks, false);
+	lv_obj_set_clickable(ticks, false);
+	lv_obj_update_layout(ticks);
+
+	for (int i = 1; i < steps - 1 && steps <= SLIDER_TICK_MAX_STEPS; i++) {
+		lv_obj_t *tick = lv_obj_create(ticks);
+		lv_obj_set_size(tick, SLIDER_TICK_WIDTH, SLIDER_TICK_HEIGHT);
+		lv_obj_set_pos(tick, ((lv_obj_get_width(slider) - SLIDER_TICK_WIDTH) * i) / (steps - 1), 0);
+		lv_obj_set_style_radius(tick, LV_RADIUS_CIRCLE, 0);
+		// Same light mark as the plain slider card: it must show on the accent
+		// fill and on the grey trough alike.
+		lv_obj_set_style_bg_color(tick, lv_color_white(), 0);
+		lv_obj_set_style_bg_opa(tick, LV_OPA_60, 0);
+		lv_obj_set_style_border_width(tick, 0, 0);
+		lv_obj_set_clickable(tick, false);
+		lv_obj_set_scrollable(tick, false);
+	}
+
+	toggle_slider_t *ts = malloc(sizeof(*ts));
+	if (ts) {
+		ts->name = name_label;
+		ts->toggle = toggle;
+		ts->value = value;
+		ts->slider = slider;
+		ts->ticks = ticks;
+		ts->closed_h = row_height();
+		ts->open_h = toggle_slider_open_h();
+		lv_obj_set_user_data(card, ts);
+	}
+
+	if (switch_out) {
+		*switch_out = toggle;
+	}
+	if (value_out) {
+		*value_out = value;
+	}
+	if (slider_out) {
+		*slider_out = slider;
+	}
+	return card;
+}
+
+// Row click actions go through this shim so that a swipe-back drag ending on a
+// row does not also activate it, the same contract as the library lists.
+typedef struct {
+	lv_event_cb_t cb;
+	void *user_data;
+} row_action_t;
+
+static void row_clicked_cb(lv_event_t *e) {
+	row_action_t *action = lv_event_get_user_data(e);
+	if (!action || !action->cb) {
+		return;
+	}
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return; // a swipe across the row, not a tap on it
+	}
+	// Swap in the caller's user data so the wrapped callback sees what it was
+	// registered with, then restore it for the next event.
+	e->user_data = action->user_data;
+	action->cb(e);
+	e->user_data = action;
+}
+
+// A row's chevron, if it has one: the only image among its children.
+static lv_obj_t *row_chevron(lv_obj_t *row) {
+	if (!row) {
+		return NULL;
+	}
+	uint32_t count = lv_obj_get_child_count(row);
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *child = lv_obj_get_child(row, (int32_t)i);
+		if (lv_obj_check_type(child, &lv_image_class)) {
+			return child;
+		}
+	}
+	return NULL;
+}
+
+void settingsrow_chevron_active(lv_obj_t *row, bool active) {
+	lv_obj_t *chev = row_chevron(row);
+	if (!chev) {
+		return;
+	}
+	if (active) {
+		// Adwaita green marks an active row, except the monochrome palettes
+		// (Amber on Black, OLED) use their accent so they stay single-hue.
+		lv_obj_set_style_image_recolor(chev,
+									   theme_is_monochrome() ? theme()->accent : lv_color_make(46, 194, 126), 0);
+		lv_obj_set_style_image_recolor_opa(chev, LV_OPA_COVER, 0);
+		lv_obj_set_style_image_opa(chev, LV_OPA_COVER, 0);
+	} else {
+		lv_obj_remove_local_style_prop(chev, LV_STYLE_IMAGE_RECOLOR, 0);
+		lv_obj_remove_local_style_prop(chev, LV_STYLE_IMAGE_RECOLOR_OPA, 0);
+		lv_obj_set_style_image_opa(chev, LV_OPA_60, 0);
+	}
+}
+
+lv_obj_t *settingsrow_action(lv_obj_t *parent, const char *name, lv_event_cb_t cb, void *user_data) {
+	lv_obj_t *row = settingsrow_add(parent, name, NULL, cb, user_data);
+	// An action row opens no page, so its chevron would be misleading.
+	lv_obj_t *chev = row_chevron(row);
+	if (chev) {
+		lv_obj_delete(chev);
+	}
+	return row;
+}
+
+lv_obj_t *settingsrow_add(lv_obj_t *parent, const char *name, lv_obj_t **value_out, lv_event_cb_t cb,
+						  void *user_data) {
+	lv_obj_t *row = lv_btn_create(parent);
+	lv_obj_set_width(row, lv_pct(100));
+	lv_obj_set_height(row, row_height());
+	lv_obj_add_style(row, &theme_style_card, 0);
+	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
+	lv_obj_set_style_radius(row, compact_rows() ? bp_tile_radius() : ROW_RADIUS, 0);
+	lv_obj_set_style_shadow_width(row, 0, 0);
+	lv_obj_set_style_pad_hor(row, compact_rows() ? 8 : 20, 0);
+	// Presses bubble up to the page container, so the swipe-back drag can start
+	// on a row and not only in the gaps between rows.
+	lv_obj_set_event_bubble(row, true);
+
+	// Rows live for the whole run, so these action records are never freed.
+	row_action_t *action = malloc(sizeof(*action));
+	if (action) {
+		action->cb = cb;
+		action->user_data = user_data;
+		lv_obj_add_event_cb(row, row_clicked_cb, LV_EVENT_CLICKED, action);
+	}
+
+	lv_obj_t *label = lv_label_create(row);
+	lv_label_set_text(label, tr(name));
+	lv_obj_add_style(label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(label, &font_ui_24, 0);
+	lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
+
+	// The name steps down a size if it does not fit; see fit_row_label(). Hooked
+	// to the resize event rather than called now, because the row has no width
+	// yet at this point -- and to the style event, which is how a change of
+	// text size reaches a row whose size stays the same.
+	lv_obj_add_event_cb(row, row_resized_cb, LV_EVENT_SIZE_CHANGED, NULL);
+	lv_obj_add_event_cb(row, row_resized_cb, LV_EVENT_STYLE_CHANGED, NULL);
+
+	if (value_out) {
+		*value_out = lv_label_create(row);
+		lv_obj_add_style(*value_out, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(*value_out, &font_ui_24, 0);
+		lv_obj_align(*value_out, LV_ALIGN_RIGHT_MID, 0, 0);
+		lv_obj_add_event_cb(*value_out, row_value_resized_cb, LV_EVENT_SIZE_CHANGED, row);
+	} else {
+		// A plain row opens another page, which the chevron announces; rows
+		// with a value use their right edge for the value instead.
+		lv_obj_t *chev = lv_image_create(row);
+		lv_image_set_src(chev, &icon_chevron_right);
+		lv_obj_add_style(chev, &theme_style_icon, 0);
+		lv_obj_set_style_image_opa(chev, LV_OPA_60, 0);
+		lv_obj_align(chev, LV_ALIGN_RIGHT_MID, 0, 0);
+	}
+
+	return row;
+}
+
+static void settingsrow_icon_row_deleted_cb(lv_event_t *e) {
+	lv_obj_t *row = lv_event_get_target(e);
+	for (int i = 0; i < leading_icon_count; i++) {
+		if (leading_icons[i].row == row) {
+			leading_icons[i] = leading_icons[--leading_icon_count];
+			return;
+		}
+	}
+}
+
+static lv_obj_t *settingsrow_add_icon_internal(lv_obj_t *row, const lv_image_dsc_t *source,
+											 theme_semantic_t tone, bool accent, bool flex_leading) {
+	if (!row || !source) {
+		return NULL;
+	}
+	if (leading_icon_count >= SETTINGSROW_MAX_LEADING_ICONS) {
+		// An icon turned away here is a miscounted cap above, not something
+		// to shrug off: it cost the Developer options row its terminal with
+		// no word said anywhere. Name the row that came up plain.
+		lv_obj_t *name = settingsrow_name_label(row);
+		fprintf(stderr, "settingsrow: no leading-icon slot left for %s\n",
+			name && lv_obj_check_type(name, &lv_label_class) ? lv_label_get_text(name) : "(unnamed row)");
+		return NULL;
+	}
+
+	lv_obj_t *icon = lv_image_create(row);
+	lv_image_set_src(icon, source);
+	lv_obj_add_style(icon, &theme_style_icon, 0);
+	lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+	lv_obj_set_clickable(icon, false);
+	lv_obj_set_scrollable(icon, false);
+
+	int source_w = (int)source->header.w;
+	int source_h = (int)source->header.h;
+	int max_side = LV_MAX(source_w, source_h);
+	int target_side = compact_rows() ? 18 : 24;
+	if (max_side > 0) {
+		lv_obj_set_size(icon, LV_MAX(1, source_w * target_side / max_side),
+						LV_MAX(1, source_h * target_side / max_side));
+		lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CENTER);
+		lv_image_set_scale(icon, (uint32_t)(LV_SCALE_NONE * target_side / max_side));
+	}
+	if (flex_leading) {
+		lv_obj_move_to_index(icon, 0);
+	} else {
+		lv_obj_align(icon, LV_ALIGN_LEFT_MID, 0, 0);
+	}
+
+	leading_icons[leading_icon_count++] = (settingsrow_leading_icon_t){
+		.row = row, .icon = icon, .tone = tone, .accent = accent};
+	lv_obj_add_event_cb(row, settingsrow_icon_row_deleted_cb, LV_EVENT_DELETE, NULL);
+	settingsrow_register_refresh();
+	settingsrow_refresh_theme();
+	return icon;
+}
+
+void settingsrow_add_icon(lv_obj_t *row, const lv_image_dsc_t *source, theme_semantic_t tone) {
+	settingsrow_add_icon_internal(row, source, tone, false, false);
+}
+
+void settingsrow_add_accent_icon(lv_obj_t *row, const lv_image_dsc_t *source) {
+	settingsrow_add_icon_internal(row, source, THEME_SEMANTIC_BLUE, true, false);
+}
+
+void settingsrow_toggle_pills_add_accent_icon(lv_obj_t *card, const lv_image_dsc_t *source) {
+	if (!card || !source || lv_obj_get_child_count(card) < 2) {
+		return;
+	}
+	lv_obj_t *header = lv_obj_get_child(card, 0);
+	lv_obj_t *pills = lv_obj_get_child(card, 1);
+	if (!header || !pills || lv_obj_get_child_count(header) < 2 ||
+		!lv_obj_check_type(lv_obj_get_child(header, 0), &lv_label_class) ||
+		!lv_obj_check_type(lv_obj_get_child(header, 1), &lv_switch_class)) {
+		return;
+	}
+
+	// Insert before the title before refreshing: this header uses flex layout,
+	// unlike the ordinary rows whose label/value children have fixed indices.
+	lv_obj_t *icon = settingsrow_add_icon_internal(header, source, THEME_SEMANTIC_BLUE, true, true);
+	if (!icon) {
+		return;
+	}
+
+	// Match ordinary accent-icon rows: the title starts one ROW_LABEL_GAP after
+	// the glyph, not one flex gap after it. The smaller header gap left this
+	// title several pixels to the left of High gain, Filters and NOS.
+	lv_obj_set_style_pad_column(header, ROW_LABEL_GAP, 0);
+
+	// With the pills hidden this is an ordinary toggle row. Give the title the
+	// same minimum content height as that row so the flex track centres a
+	// wrapped title on the same midline as the single-line titles above and
+	// below it. Longer translations can still grow the track and the card.
+	int pad = compact_rows() ? 8 : 20;
+	lv_obj_set_style_min_height(lv_obj_get_child(header, 1), row_height() - 2 * pad, 0);
+
+	// Keep the option pills aligned with the title, rather than the card's
+	// icon column.
+	lv_obj_set_style_pad_left(pills, lv_obj_get_width(icon) + ROW_LABEL_GAP, 0);
+}
+
+static void settingsrow_caption_row_deleted_cb(lv_event_t *e) {
+	lv_obj_t *row = lv_event_get_target(e);
+	for (int i = 0; i < caption_count; i++) {
+		if (captions[i].row == row) {
+			captions[i] = captions[--caption_count];
+			return;
+		}
+	}
+}
+
+void settingsrow_add_caption(lv_obj_t *row, const char *text) {
+	if (!row || !text) {
+		return;
+	}
+	lv_obj_t *caption = settingsrow_caption(row);
+	if (caption) {
+		lv_label_set_text(caption, tr(text));
+		fit_row(row);
+		return;
+	}
+	if (caption_count >= (int)(sizeof(captions) / sizeof(captions[0]))) {
+		return;
+	}
+
+	caption = lv_label_create(row);
+	lv_label_set_text(caption, tr(text));
+	lv_obj_add_style(caption, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(caption, &font_ui_14, 0);
+	lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(caption, lv_pct(100));
+	lv_obj_set_height(caption, lv_font_get_line_height(&font_ui_14));
+	lv_obj_set_clickable(caption, false);
+	lv_obj_set_scrollable(caption, false);
+	lv_obj_set_hidden(caption, true);
+	captions[caption_count++] = (settingsrow_caption_t){.row = row, .label = caption};
+	lv_obj_add_event_cb(row, settingsrow_caption_row_deleted_cb, LV_EVENT_DELETE, NULL);
+	settingsrow_register_refresh();
+	fit_row(row);
+}
+
+// The name label is the first thing settingsrow_add() puts in a row, and the
+// only child a caller could want back.
+lv_obj_t *settingsrow_name_label(lv_obj_t *row) { return row ? lv_obj_get_child(row, 0) : NULL; }
+
+// The name's width is whatever the row leaves beside the chevron or value.
+static void fit_row_lines(lv_obj_t *row) {
+	lv_obj_t *label = lv_obj_get_child(row, 0);
+	if (!label || !lv_obj_check_type(label, &lv_label_class)) {
+		return;
+	}
+	int32_t avail = lv_obj_get_content_width(row);
+	lv_obj_t *right = lv_obj_get_child(row, 1);
+	if (right) {
+		avail -= lv_obj_get_width(right) + ROW_LABEL_GAP;
+	}
+	if (avail > 0 && lv_obj_get_style_width(label, LV_PART_MAIN) != avail) {
+		lv_obj_set_width(label, avail);
+	}
+}
+
+static void row_lines_resized_cb(lv_event_t *e) { fit_row_lines(lv_event_get_target(e)); }
+
+void settingsrow_name_lines(lv_obj_t *row, int lines) {
+	lv_obj_t *label = settingsrow_name_label(row);
+	if (!label || lines < 1) {
+		return;
+	}
+	// The name keeps its size and wraps instead of stepping down.
+	lv_obj_remove_event_cb(row, row_resized_cb);
+	lv_obj_set_style_text_font(label, &font_ui_24, 0);
+	lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+	lv_obj_set_height(label, LV_SIZE_CONTENT);
+	lv_obj_set_style_max_height(label,
+								lines * lv_font_get_line_height(&font_ui_24) +
+									(lines - 1) * lv_obj_get_style_text_line_space(label, LV_PART_MAIN),
+								0);
+	lv_obj_add_event_cb(row, row_lines_resized_cb, LV_EVENT_SIZE_CHANGED, NULL);
+	fit_row_lines(row);
+}
+
+// ---------------------------------------------------------------------------
+// Pill cards
+// ---------------------------------------------------------------------------
+
+// The row the pills of every card below wrap in. One place, so a card's first
+// row and a group's second (settingsrow_pills_group) cannot drift apart.
+static lv_obj_t *pill_row(lv_obj_t *parent) {
+	lv_obj_t *pills = lv_obj_create(parent);
+	lv_obj_set_size(pills, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_opa(pills, 0, 0);
+	lv_obj_set_style_border_width(pills, 0, 0);
+	lv_obj_set_style_pad_all(pills, 0, 0);
+	lv_obj_set_style_pad_gap(pills, compact_rows() ? 6 : 12, 0);
+	lv_obj_set_scrollable(pills, false);
+	lv_obj_set_event_bubble(pills, true);
+	lv_obj_set_flex_flow(pills, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_flex_align(pills, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+	return pills;
+}
+
+// A toggle card with its choices on pills underneath, shown only while the
+// switch is on. The same shape the audiobook options page uses, and here for
+// the same reason: "track or album" means nothing while ReplayGain is off.
+lv_obj_t *settingsrow_toggle_pills(lv_obj_t *parent, const char *title, lv_event_cb_t toggle_cb,
+								   lv_obj_t **switch_out, lv_obj_t **pills_out) {
+	lv_obj_t *card = lv_obj_create(parent);
+	lv_obj_set_width(card, lv_pct(100));
+	lv_obj_set_height(card, LV_SIZE_CONTENT);
+	lv_obj_add_style(card, &theme_style_card, 0);
+	lv_obj_set_style_radius(card, compact_rows() ? bp_tile_radius() : 12, 0);
+	lv_obj_set_style_border_width(card, 0, 0);
+	lv_obj_set_style_shadow_width(card, 0, 0);
+	lv_obj_set_style_pad_all(card, compact_rows() ? 8 : 20, 0);
+	lv_obj_set_style_pad_row(card, compact_rows() ? 8 : 18, 0);
+	lv_obj_set_scrollable(card, false);
+	lv_obj_set_event_bubble(card, true);
+	lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+	lv_obj_t *head = lv_obj_create(card);
+	lv_obj_set_size(head, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_opa(head, 0, 0);
+	lv_obj_set_style_border_width(head, 0, 0);
+	// The switch rims with an outline drawn just outside its box and its glass
+	// knob casts a soft shadow, but this head clips children to its own box and
+	// SPACE_BETWEEN parks the switch flush to the right edge, so the rim was cut
+	// there. Let the head's children spill past its box: overflow_visible alone
+	// is not enough -- LVGL only widens the child clip by ext_draw_size when
+	// overflow_visible is set (lv_refr.c) -- so set both. The switch keeps the
+	// exact right edge and midline of the ordinary rows (no padding shift), while
+	// its rim and shadow land inside the clip; the card's 8px padding has room.
+	lv_obj_set_style_pad_all(head, 0, 0);
+	lv_obj_set_overflow_visible(head, true);
+	lv_obj_set_ext_draw_size(head, 8);
+	lv_obj_set_scrollable(head, false);
+	lv_obj_set_event_bubble(head, true);
+	lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_gap(head, compact_rows() ? 6 : 12, 0);
+
+	lv_obj_t *name = lv_label_create(head);
+	lv_label_set_text(name, tr(title));
+	lv_obj_add_style(name, &theme_style_text, 0);
+	lv_obj_set_style_text_font(name, &font_ui_24, 0);
+	// The name takes what is left after the switch and wraps inside it. Without
+	// this a long title -- "Compensazione guadagno DSD" in Italian, longer still
+	// in German -- runs straight under the switch.
+	lv_label_set_long_mode(name, LV_LABEL_LONG_WRAP);
+	lv_obj_set_flex_grow(name, 1);
+
+	lv_obj_t *toggle = lv_switch_create(head);
+	lv_obj_set_size(toggle, compact_rows() ? 48 : 68, compact_rows() ? 28 : 36);
+	theme_apply_switch(toggle);
+	lv_obj_add_event_cb(toggle, toggle_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+	*switch_out = toggle;
+	*pills_out = pill_row(card);
+	return card;
+}
+
+// The same card without the switch, for a choice that is always one of its
+// options rather than something that can be off: the player layout is one, and
+// so is the repeat mode.
+lv_obj_t *settingsrow_pills(lv_obj_t *parent, const char *title, lv_obj_t **pills_out) {
+	lv_obj_t *card = lv_obj_create(parent);
+	lv_obj_set_width(card, lv_pct(100));
+	lv_obj_set_height(card, LV_SIZE_CONTENT);
+	lv_obj_add_style(card, &theme_style_card, 0);
+	lv_obj_set_style_radius(card, compact_rows() ? bp_tile_radius() : 12, 0);
+	lv_obj_set_style_border_width(card, 0, 0);
+	lv_obj_set_style_shadow_width(card, 0, 0);
+	lv_obj_set_style_pad_all(card, compact_rows() ? 8 : 20, 0);
+	lv_obj_set_style_pad_row(card, compact_rows() ? 8 : 18, 0);
+	lv_obj_set_scrollable(card, false);
+	lv_obj_set_event_bubble(card, true);
+	lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+	lv_obj_t *name = lv_label_create(card);
+	lv_label_set_text(name, tr(title));
+	lv_obj_add_style(name, &theme_style_text, 0);
+	lv_obj_set_style_text_font(name, &font_ui_24, 0);
+
+	*pills_out = pill_row(card);
+	return card;
+}
+
+// The caption is set in the dim secondary ink a step below the card's own
+// name, so the card still reads as one setting with a detail under it rather
+// than as two settings sharing a box. The gap between caption and pills is
+// half the card's row gap: the caption belongs to the pills under it, not to
+// the row above.
+lv_obj_t *settingsrow_pills_group(lv_obj_t *card, const char *caption, lv_obj_t **pills_out) {
+	lv_obj_t *group = lv_obj_create(card);
+	lv_obj_set_size(group, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_opa(group, 0, 0);
+	lv_obj_set_style_border_width(group, 0, 0);
+	lv_obj_set_style_pad_all(group, 0, 0);
+	lv_obj_set_style_pad_row(group, compact_rows() ? 4 : 9, 0);
+	lv_obj_set_scrollable(group, false);
+	lv_obj_set_event_bubble(group, true);
+	lv_obj_set_flex_flow(group, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(group, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+	lv_obj_t *label = lv_label_create(group);
+	lv_label_set_text(label, tr(caption));
+	lv_obj_add_style(label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(label, &font_ui_20, 0);
+	// Wrapped inside the card, never under its edge, in whatever language.
+	lv_obj_set_width(label, lv_pct(100));
+	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+
+	*pills_out = pill_row(group);
+	return group;
+}
+
+static lv_obj_t *pill_make(lv_obj_t *parent, const char *label_text, int value, lv_event_cb_t cb) {
+	lv_obj_t *btn = lv_btn_create(parent);
+	lv_obj_set_size(btn, LV_SIZE_CONTENT, compact_rows() ? 36 : 56);
+	// Eight and not twelve on the V1: a row of pills is as narrow as its
+	// longest label times how many there are, and the player's layout row now
+	// holds four of them -- at twelve they take three lines of a 224 px card
+	// instead of two, and the page below them moves down with them.
+	lv_obj_set_style_pad_hor(btn, compact_rows() ? 8 : 26, 0);
+	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
+	lv_obj_set_style_shadow_width(btn, 0, 0);
+	lv_obj_set_style_border_width(btn, 0, 0);
+	lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, (void *)(intptr_t)value);
+
+	lv_obj_t *label = lv_label_create(btn);
+	lv_label_set_text(label, label_text);
+	lv_obj_set_style_text_font(label, &font_ui_22, 0);
+	lv_obj_center(label);
+
+	return btn;
+}
+
+lv_obj_t *settingsrow_pill(lv_obj_t *parent, const char *text, int value, lv_event_cb_t cb) {
+	return pill_make(parent, tr(text), value, cb);
+}
+
+lv_obj_t *settingsrow_pill_text(lv_obj_t *parent, const char *text, int value, lv_event_cb_t cb) {
+	return pill_make(parent, text, value, cb);
+}
+
+void settingsrow_pill_active(lv_obj_t *pill, bool active) {
+	if (!pill) {
+		return;
+	}
+	// Liquid Glass pills are dark glass with light ink -- an idle one the panel
+	// ground, the chosen one the accent -- so the label keeps real contrast
+	// instead of white type on a white frost. A little of the backdrop shows
+	// through both.
+	if (theme_is_liquid_glass()) {
+		lv_obj_set_style_bg_color(pill, active ? theme()->accent : theme()->panel, 0);
+		lv_obj_set_style_bg_opa(pill, active ? THEME_GLASS_ACCENT_OPA : THEME_GLASS_PANEL_OPA, 0);
+		lv_obj_set_style_text_color(lv_obj_get_child(pill, 0), active ? theme_on_accent() : theme()->text_primary, 0);
+		return;
+	}
+	lv_obj_set_style_bg_color(pill, active ? theme()->accent : theme()->surface_pressed, 0);
+	lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+	lv_obj_set_style_text_color(lv_obj_get_child(pill, 0), active ? theme_on_accent() : theme()->text_primary, 0);
+}
+
+// ---------------------------------------------------------------------------
+// The duration wheels
+// ---------------------------------------------------------------------------
+
+static void paint_duration_roller(lv_obj_t *roller) {
+	if (!roller) {
+		return;
+	}
+	lv_obj_set_style_text_color(roller, theme()->text_secondary, 0);
+	lv_obj_set_style_bg_color(roller, theme()->surface_pressed, LV_PART_SELECTED);
+	lv_obj_set_style_text_color(roller, theme()->accent, LV_PART_SELECTED);
+}
+
+static void fill_wheel_numbers(char *out, size_t size, int last, const char *format) {
+	size_t used = 0;
+	for (int value = 0; value <= last && used < size; value++) {
+		used += (size_t)snprintf(out + used, size - used, format, value);
+		if (value != last) {
+			used += (size_t)snprintf(out + used, size - used, "\n");
+		}
+	}
+}
+
+static lv_obj_t *make_duration_roller(lv_obj_t *parent, const char *options, int width, lv_event_cb_t change_cb) {
+	lv_obj_t *roller = lv_roller_create(parent);
+	lv_roller_set_options(roller, options, LV_ROLLER_MODE_NORMAL);
+	lv_obj_set_width(roller, width);
+
+	lv_obj_set_style_bg_opa(roller, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(roller, 0, 0);
+	lv_obj_set_style_shadow_width(roller, 0, 0);
+	lv_obj_set_style_text_font(roller, &font_ui_24, 0);
+	lv_obj_set_style_text_line_space(roller, 14, 0);
+
+	lv_obj_set_style_bg_opa(roller, LV_OPA_COVER, LV_PART_SELECTED);
+	lv_obj_set_style_radius(roller, 10, LV_PART_SELECTED);
+	lv_obj_set_style_text_font(roller, &font_ui_24_bold, LV_PART_SELECTED);
+
+	paint_duration_roller(roller);
+	if (change_cb) {
+		lv_obj_add_event_cb(roller, change_cb, LV_EVENT_VALUE_CHANGED, NULL);
+	}
+
+	// After the font and the line spacing, never before: the call works the
+	// height out there and then from the font in force, so asked first it sizes
+	// the box for LVGL's default font and the rows either side come out cut in
+	// half. Same trap as the clock's pickers.
+	lv_roller_set_visible_row_count(roller, 3);
+	return roller;
+}
+
+// The unit beside each wheel. "h" and "min" are left as they are, which is what
+// the player already does everywhere it prints a length.
+static void wheel_unit(lv_obj_t *parent, const char *text) {
+	lv_obj_t *label = lv_label_create(parent);
+	lv_label_set_text(label, text);
+	lv_obj_add_style(label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(label, &font_ui_22, 0);
+}
+
+void settingsrow_toggle_duration(lv_obj_t *parent, const char *title, lv_event_cb_t toggle_cb,
+								 lv_event_cb_t change_cb, settingsrow_duration_t *out) {
+	memset(out, 0, sizeof(*out));
+	out->card = settingsrow_toggle_pills(parent, title, toggle_cb, &out->toggle, &out->wheels);
+
+	lv_obj_set_flex_align(out->wheels, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_gap(out->wheels, 10, 0);
+
+	// Static because lv_roller keeps the pointer it is given rather than
+	// copying the options, and these two lists are the same for every wheel on
+	// every page.
+	static char hours_options[24 * 4];
+	static char minutes_options[60 * 4];
+	if (!hours_options[0]) {
+		fill_wheel_numbers(hours_options, sizeof(hours_options), 23, "%d");
+		fill_wheel_numbers(minutes_options, sizeof(minutes_options), 59, "%02d");
+	}
+
+	out->hours = make_duration_roller(out->wheels, hours_options, 76, change_cb);
+	wheel_unit(out->wheels, "h");
+	out->minutes = make_duration_roller(out->wheels, minutes_options, 86, change_cb);
+	wheel_unit(out->wheels, "min");
+}
+
+void settingsrow_duration_expanded(settingsrow_duration_t *d, bool on) {
+	if (!d || !d->toggle) {
+		return;
+	}
+	if (on) {
+		lv_obj_add_state(d->toggle, LV_STATE_CHECKED);
+		lv_obj_set_hidden(d->wheels, false);
+	} else {
+		lv_obj_remove_state(d->toggle, LV_STATE_CHECKED);
+		lv_obj_set_hidden(d->wheels, true);
+	}
+}
+
+int settingsrow_duration_minutes(const settingsrow_duration_t *d) {
+	if (!d || !d->hours || !d->minutes) {
+		return 0;
+	}
+	return (int)lv_roller_get_selected(d->hours) * 60 + (int)lv_roller_get_selected(d->minutes);
+}
+
+void settingsrow_duration_set_minutes(settingsrow_duration_t *d, int minutes) {
+	if (!d || !d->hours || !d->minutes) {
+		return;
+	}
+	if (minutes < 0) {
+		minutes = 0;
+	}
+	lv_roller_set_selected(d->hours, (uint32_t)(minutes / 60), LV_ANIM_OFF);
+	lv_roller_set_selected(d->minutes, (uint32_t)(minutes % 60), LV_ANIM_OFF);
+}
+
+void settingsrow_duration_repaint(settingsrow_duration_t *d) {
+	if (!d) {
+		return;
+	}
+	paint_duration_roller(d->hours);
+	paint_duration_roller(d->minutes);
+}

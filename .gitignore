@@ -1,0 +1,79 @@
+.DS_Store
+
+sonix-player/sonix_player
+sonix-player/sonix_player_debug
+sonix-player/sonix_player_host
+sonix-player/sonix_player_web
+sonix-player/sonix_player_wasm.js
+sonix-player/sonix_player_wasm.wasm
+sonix-player/sonix_player_wasm.worker.js
+sonix-player/sonix_launch
+
+sonix-player/build_target
+sonix-player/build_host
+sonix-player/build_web
+sonix-player/build_wasm
+sonix-player/build_gen
+
+# A local copy (or link) of the resource tree, for running the host build.
+sonix-player/usr
+
+tools/v1-emulator/.runtime
+tools/v1-emulator/dist
+
+# The streaming keys: in the clear, the key that seals them, and the sealed
+# file, which only a player built with that key can open.
+streaming-keys.ini
+streaming-keys.key
+streaming-keys.bin
+
+sonix-player/audio-target
+
+sonix-player/compile_commands.json
+sonix-player/rockbox-toolchain
+
+sonix-player/lvgl/
+# The LVGL checkout, as a symlink to wherever it was cloned.
+sonix-player/lvgl
+sonix-player/opus-1.4/
+sonix-player/wavpack-*
+sonix-player/opusfile-*
+sonix-player/libogg-*
+sonix-player/freetype-*
+
+sonix-player/opus-1.4.tar.gz
+sonix-player/opusfile-0.12.tar.gz
+sonix-player/wavpack-5.6.0.tar.bz2
+sonix-player/libogg-1.3.5.tar.gz
+sonix-player/freetype-2.13.3.tar.xz
+
+sonix-packer/firmware-input/*.upt
+sonix-packer/firmware-input/*md5*.txt
+sonix-packer/v1.upt
+sonix-packer/v1_md5.txt
+sonix-packer/sonix_player
+sonix-packer/v1_original.upt
+sonix-packer/v1_md5_original.txt
+sonix-packer/sonix_launch
+sonix-packer/boot-script-report.txt
+
+# Optional, device-local Subsonic, SoundCloud, Jellyfin, and Network folders accounts.
+subsonic-credentials.json
+subsonic-credentials.json.tmp
+soundcloud-credentials.json
+soundcloud-credentials.json.tmp
+jellyfin-credentials.json
+jellyfin-credentials.json.tmp
+network-credentials.json
+network-credentials.json.tmp
+sonix-player/tests/.build/
+sonix-player/tests/__pycache__/
+sonix-player/tools/__pycache__/
+sonix-player/web/build/
+
+# Generated browser USB transport
+tools/v1-emulator/remote/node_modules/
+tools/v1-emulator/public/remote-usb.bundle.js
+
+# Local showcase preview staging
+.cache/

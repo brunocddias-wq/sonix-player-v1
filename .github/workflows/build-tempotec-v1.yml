@@ -1,0 +1,340 @@
+name: Build TempoTec V1 firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      stock_firmware_url:
+        description: Optional stock firmware URL (empty uses the bundled TempoTec V1 1.3 OTA in sonix-packer/firmware-input)
+        required: false
+        type: string
+      acknowledge_community_build:
+        description: I understand this is an unofficial community build and will keep the matching official firmware and checksum for recovery
+        required: true
+        type: boolean
+        default: false
+      # What to build, and what to do with it, said out loud. A run's artifact
+      # is named after the commit it was built from, but which commit that is
+      # has always been the ref the run was started on -- so a release cut from
+      # "the newest artifact" could be an image of a branch that predates a
+      # merge, which is exactly how the 1.3.1.1 image came to be missing the
+      # Immersive work its own tag carried. These two inputs make the answer a
+      # decision rather than a guess: build this ref, and if it is a release's
+      # own commit, put it on that release.
+      build_ref:
+        description: Ref to build (branch, tag or commit). Empty builds the ref this was dispatched from.
+        required: false
+        type: string
+      publish_release_tag:
+        description: Release tag to upload the built image to, replacing its assets (v1.upt, v1_md5.txt). Empty publishes nothing.
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/build-tempotec-v1.yml
+      - sonix-packer/**
+      - sonix-player/Makefile
+      - sonix-player/rockboxdev/**
+      - sonix-player/src/**
+  # Working branches build themselves: the image is the only way to try a
+  # layout change on the device, and a dispatch needs a token that can write
+  # to Actions. No path filter here on purpose - a session branch has to be
+  # able to produce an image on request, not only when a build input changed.
+  #
+  # main builds too, and tags build: a merge is a tree nobody has built yet,
+  # and it is the tree a release is cut from. What this cannot fix -- a
+  # release taken from whichever artifact happens to be newest -- it makes
+  # visible instead: the artifact is named after the commit it really holds
+  # (see "Record the revision being built"), so an image can be checked
+  # against the tag it claims to be before anybody flashes it.
+  push:
+    branches:
+      - main
+      - arena/**
+    tags:
+      - '*'
+
+permissions:
+  # write: the last step publishes the boot-script report back to the
+  # working branch, [skip ci] and all, so the next build never flies blind.
+  contents: write
+
+concurrency:
+  group: tempotec-v1-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  STOCK_FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
+
+jobs:
+  firmware:
+    name: Cross-compile and package v1.upt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+
+    steps:
+      - name: Require firmware-build acknowledgement
+        if: github.event_name == 'workflow_dispatch' && inputs.acknowledge_community_build != true
+        run: |
+          echo 'This workflow creates an unofficial TempoTec V1 firmware image.' >&2
+          echo 'Keep the matching official stock firmware and checksum available for recovery.' >&2
+          echo 'Run it again and select the acknowledgement checkbox.' >&2
+          exit 1
+
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          # The ref asked for, when one was: a run started on a working branch
+          # with build_ref set to a tag builds the tag, not the branch. Left
+          # empty, this is the run's own ref, as it always was.
+          ref: ${{ inputs.build_ref || github.sha }}
+
+      # The one line every later step and every report reads. GITHUB_SHA is
+      # the ref the run was STARTED on, which is not the ref that was built
+      # once build_ref is in play; the checkout is the truth, so the artifact
+      # name, the build report and the release upload all take it from here.
+      - name: Record the revision being built
+        id: source
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          subject="$(git log -1 --format=%s)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building $sha"
+          echo "  $subject"
+          {
+            echo "### Built revision"
+            echo '```'
+            echo "$sha  $subject"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install build and firmware tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git pkg-config wget curl ca-certificates \
+            texinfo bison flex gawk gperf patch xz-utils bzip2 gzip \
+            autoconf automake libtool libtool-bin \
+            libgmp-dev libmpfr-dev libmpc-dev \
+            p7zip-full squashfs-tools genisoimage python3 python3-venv
+          python3 -m venv "$RUNNER_TEMP/gdown-venv"
+          "$RUNNER_TEMP/gdown-venv/bin/pip" install --disable-pip-version-check gdown
+
+      - name: Download official TempoTec V1 firmware
+        if: env.STOCK_FIRMWARE_URL != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/v1-stock-download"
+          case "$STOCK_FIRMWARE_URL" in
+            *drive.google.com/drive/folders/*)
+              "$RUNNER_TEMP/gdown-venv/bin/gdown" --folder "$STOCK_FIRMWARE_URL" \
+                -O "$RUNNER_TEMP/v1-stock-download"
+              ;;
+            *drive.google.com/*)
+              "$RUNNER_TEMP/gdown-venv/bin/gdown" --fuzzy "$STOCK_FIRMWARE_URL" \
+                -O "$RUNNER_TEMP/v1-stock-download/download"
+              ;;
+            *)
+              curl --fail --location --retry 5 --retry-all-errors \
+                "$STOCK_FIRMWARE_URL" -o "$RUNNER_TEMP/v1-stock-download/download"
+              ;;
+          esac
+          find "$RUNNER_TEMP/v1-stock-download" -type f -printf '%P  %s bytes\n'
+
+      # The bundled stock update is TempoTec's V1 1.3 OTA, committed as two
+      # byte-split pieces of one zip (v1.zip.part1, v1.zip.part2) because of
+      # GitHub's upload limit. prepare_v1_stock.sh joins the pieces, finds
+      # v1.upt inside and checks it is an OTA image; the version, the
+      # compatibility marker and the hashes it reports go into the build report.
+      - name: Prepare and validate stock image
+        id: stock
+        run: |
+          set -euo pipefail
+          chmod +x sonix-packer/*.sh
+          if [ -n "$STOCK_FIRMWARE_URL" ]; then
+            stock_input="$RUNNER_TEMP/v1-stock-download"
+          else
+            stock_input="sonix-packer/firmware-input/v1.zip.part1"
+          fi
+          {
+            sonix-packer/prepare_v1_stock.sh "$stock_input" sonix-packer
+            sonix-packer/verify_upt.sh sonix-packer/v1_original.upt
+          } 2>&1 | tee "$RUNNER_TEMP/v1-stock-validation.txt"
+          report="$RUNNER_TEMP/v1-stock-validation.txt"
+          kernel_sha256="$(sed -n 's/^Kernel SHA-256: //p' "$report")"
+          test -n "$kernel_sha256"
+          stock_sha256="$(sha256sum sonix-packer/v1_original.upt | awk '{print $1}')"
+          base_version="$(sed -n 's/^TempoTec product version: //p' "$report")"
+          compatibility="$(sed -n 's/^Compatibility: //p' "$report")"
+          {
+            echo "kernel_sha256=$kernel_sha256"
+            echo "stock_sha256=$stock_sha256"
+            echo "base_version=${base_version:-unknown}"
+            echo "compatibility=${compatibility:-unknown}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Stock base"
+            echo '```'
+            echo "TempoTec V1 ${base_version:-unknown}, v1.upt SHA-256 $stock_sha256"
+            echo "compatibility: ${compatibility:-unknown}"
+            echo "kernel SHA-256: $kernel_sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore MIPS toolchain and target-library cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            sonix-player/rockbox-toolchain
+            sonix-player/freetype-target
+            sonix-player/audio-target
+            sonix-player/*.tar.gz
+            sonix-player/*.tar.bz2
+            sonix-player/*.tar.xz
+          key: v2-mips-target-${{ runner.os }}-${{ hashFiles('sonix-player/Makefile', 'sonix-player/rockboxdev/**') }}
+          restore-keys: |
+            v2-mips-target-${{ runner.os }}-
+
+      - name: Build TempoTec V1 target binaries
+        working-directory: sonix-player
+        run: make target -j"$(nproc)"
+
+      - name: Build v1.upt
+        run: |
+          install -m 0755 sonix-player/sonix_player sonix-packer/sonix_player
+          install -m 0755 sonix-player/sonix_launch sonix-packer/sonix_launch
+          sonix-packer/sonix_firmware_packer.sh
+
+      # Besides the Sonix install: the kernel is the stock one, and every file
+      # of the package outside the rootfs -- the OTA config, the 1.3
+      # compatibility marker, the kernel chunks and their chain -- is the stock
+      # update's own, byte for byte.
+      - name: Validate generated firmware against the stock update
+        run: |
+          set -euo pipefail
+          sonix-packer/verify_upt.sh sonix-packer/v1.upt \
+            --sonix-v1 --kernel-sha256 '${{ steps.stock.outputs.kernel_sha256 }}' \
+            --stock sonix-packer/v1_original.upt \
+            | tee "$RUNNER_TEMP/v1-output-validation.txt"
+
+      - name: Assemble downloadable artifact
+        env:
+          KERNEL_SHA256: ${{ steps.stock.outputs.kernel_sha256 }}
+          STOCK_SHA256: ${{ steps.stock.outputs.stock_sha256 }}
+          BASE_VERSION: ${{ steps.stock.outputs.base_version }}
+          COMPATIBILITY: ${{ steps.stock.outputs.compatibility }}
+          BUILT_SHA: ${{ steps.source.outputs.sha }}
+          BUILT_REF: ${{ github.ref_type }} ${{ inputs.build_ref || github.ref_name }}
+          BUILD_KIND: ${{ (github.ref_type == 'tag' || inputs.publish_release_tag != '') && 'release image' || 'CI build, not published to a release' }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sonix-tempotec-v1"
+          mkdir -p "$out"
+          cp sonix-packer/v1.upt sonix-packer/v1_md5.txt "$out/"
+          cp sonix-player/sonix_player sonix-player/sonix_player_debug \
+             sonix-player/sonix_launch "$out/"
+          cp "$RUNNER_TEMP/v1-stock-validation.txt" "$out/STOCK-VALIDATION.txt"
+          cp "$RUNNER_TEMP/v1-output-validation.txt" "$out/OUTPUT-VALIDATION.txt"
+          # What the packer found in the stock boot script and what it put
+          # there: the one page that tells a boot-screen patch story straight.
+          if [ -f sonix-packer/boot-script-report.txt ]; then
+            cp sonix-packer/boot-script-report.txt "$out/BOOT-SCRIPT-REPORT.txt"
+            { echo "## Boot script patch report"; echo '```'; cat sonix-packer/boot-script-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          image_sha256="$(sha256sum sonix-packer/v1.upt | awk '{print $1}')"
+          image_md5="$(md5sum sonix-packer/v1.upt | awk '{print $1}')"
+          cat > "$out/BUILD-REPORT.txt" <<EOF
+          COMMUNITY TEMPOTEC V1 FIRMWARE BUILD
+
+          Build: ${BUILD_KIND}
+          Commit: ${BUILT_SHA}
+          Built from: ${BUILT_REF}
+          Actions run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          Stock firmware source: ${STOCK_FIRMWARE_URL:-bundled TempoTec V1 1.3 OTA (sonix-packer/firmware-input/v1.zip.part1 + v1.zip.part2)}
+          Stock firmware version: TempoTec V1 ${BASE_VERSION}
+          Stock v1.upt SHA-256: ${STOCK_SHA256}
+          Stock compatibility marker: ${COMPATIBILITY}
+          Stock/output kernel SHA-256: ${KERNEL_SHA256}
+          v1.upt SHA-256: ${image_sha256}
+          v1.upt MD5: ${image_md5}
+
+          The package structure, rootfs hash chain, Sonix installation, model
+          identity, unchanged stock kernel, and the stock package files kept
+          byte-for-byte (OTA config, compatibility marker, kernel chunks) were
+          checked automatically. This workflow does not install or re-test the
+          generated image on physical hardware. Keep the official stock
+          firmware and its matching checksum available before installing it.
+          EOF
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v5
+        with:
+          # The commit the image was built from, not the ref the run was
+          # started on: this name is what says which of the artifacts in the
+          # list holds which tree.
+          name: sonix-tempotec-v1-${{ steps.source.outputs.sha }}
+          path: ${{ runner.temp }}/sonix-tempotec-v1/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload debug ELF artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: sonix_player_debug-${{ steps.source.outputs.sha }}
+          path: sonix-player/sonix_player_debug
+          if-no-files-found: warn
+          retention-days: 14
+
+      # A tag is a promise that the image under it was built from the commit
+      # that tag names. It is checked and only then kept: a run asked for a
+      # release's own commit puts the image on that release, replacing whatever
+      # is there -- which is how an image built from a branch that predated a
+      # merge gets corrected rather than published as the version it is not.
+      - name: Publish the image to its release
+        if: github.ref_type == 'tag' || inputs.publish_release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_SHA: ${{ steps.source.outputs.sha }}
+          RELEASE_TAG: ${{ inputs.publish_release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_TAG}" --jq .sha)"
+          echo "release $RELEASE_TAG is $tag_sha; this image is $BUILT_SHA"
+          if [ "$tag_sha" != "$BUILT_SHA" ]; then
+            echo "::error::the image was built from $BUILT_SHA and $RELEASE_TAG names $tag_sha. Nothing was published."
+            exit 1
+          fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "$RELEASE_TAG has no release yet; the artifact above carries the image."
+            echo "Create the release, then run this workflow again with publish_release_tag=$RELEASE_TAG."
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" sonix-packer/v1.upt sonix-packer/v1_md5.txt --clobber
+          local_size="$(stat -c%s sonix-packer/v1.upt)"
+          remote_size="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+            --jq '.assets[] | select(.name == "v1.upt") | .size')"
+          [ "$local_size" = "$remote_size" ] || {
+            echo "::error::the release holds a $remote_size byte v1.upt and this build made $local_size bytes."
+            exit 1
+          }
+          {
+            echo "### Published to release $RELEASE_TAG"
+            echo "v1.upt, $local_size bytes, built from $BUILT_SHA."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Working branches only: main is not a branch anybody builds as a
+      # scratch pad, and a report pushed there would be a commit on main for
+      # every merge into it. Nor after a run that built somebody else's ref --
+      # its report is that ref's, and this checkout is not where it belongs.
+      - name: Publish the boot-script report to the branch
+        if: github.ref_type == 'branch' && github.ref_name != 'main' && inputs.build_ref == ''
+        run: |
+          [ -f sonix-packer/boot-script-report.txt ] || exit 0
+          mkdir -p docs/ci
+          cp sonix-packer/boot-script-report.txt docs/ci/boot-script-report.txt
+          git config user.name "sonix-ci"
+          git config user.email "sonix-ci@users.noreply.github.com"
+          git add docs/ci/boot-script-report.txt
+          git commit -m "ci: what the packer found in the stock boot script [skip ci]" || exit 0
+          git push origin "HEAD:${GITHUB_REF_NAME}" || echo "report push skipped (branch busy)"
