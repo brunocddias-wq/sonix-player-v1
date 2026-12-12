@@ -95,6 +95,9 @@ static const char *const SCHEMA[] = {
 	// FAVOURITES so play counts survive library rescans.
 	"CREATE TABLE IF NOT EXISTS PLAY_COUNTS(path TEXT PRIMARY KEY, name TEXT, artist TEXT, plays INT NOT NULL DEFAULT 0, updated_at INT)",
 
+	// Also local: tracks skipped before they had been heard (see library_note_skip).
+	"CREATE TABLE IF NOT EXISTS SKIP_COUNTS(path TEXT PRIMARY KEY, skips INT NOT NULL DEFAULT 0, last_skip INT)",
+
 	// Also local: the day-by-day listening history behind the Music page's
 	// Stats view (see listeningstats.h for how little is written and when).
 	//
@@ -466,6 +469,179 @@ static void excluded_sql(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
 	(void)argc;
 	const char *path = (const char *)sqlite3_value_text(argv[0]);
 	sqlite3_result_int(ctx, library_path_excluded(path) ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------
+// Skipped tracks
+//
+// A track skipped before ten seconds were heard is counted in SKIP_COUNTS.
+// Three of those and it is "ignored": the For you queues leave it out, a
+// shuffle passes over it, and it is listed on its own page. Surprise me and the
+// shuffles let it back after SKIP_REST_DAYS without a new skip; one more skip
+// and it rests again. Heard through (a counted play) and the count is wiped.
+// ---------------------------------------------------------------------------
+
+#define SKIP_REST_DAYS 10
+#define SKIPS_MAX 2048
+
+static pthread_mutex_t skips_lock = PTHREAD_MUTEX_INITIALIZER;
+static char **skips_paths;  // sorted, the tracks resting right now
+static int skips_count;
+
+static int skips_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+// Call with db_lock held.
+static void skips_refresh_locked(void) {
+	char **fresh = NULL;
+	int n = 0;
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db,
+								 "SELECT path FROM SKIP_COUNTS WHERE skips >= " LIBRARY_SKIP_LIMIT_STR
+								 " AND last_skip > CAST(strftime('%s','now') AS INTEGER) - ?1",
+								 -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int(stmt, 1, SKIP_REST_DAYS * 86400);
+		fresh = calloc(SKIPS_MAX, sizeof(char *));
+		while (fresh && n < SKIPS_MAX && sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *p = (const char *)sqlite3_column_text(stmt, 0);
+			if (p && p[0] && (fresh[n] = strdup(p)) != NULL) {
+				n++;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (fresh && n > 1) {
+		qsort(fresh, (size_t)n, sizeof(char *), skips_cmp);
+	}
+	pthread_mutex_lock(&skips_lock);
+	char **old = skips_paths;
+	int old_n = skips_count;
+	skips_paths = fresh;
+	skips_count = fresh ? n : 0;
+	pthread_mutex_unlock(&skips_lock);
+	for (int i = 0; i < old_n; i++) {
+		free(old[i]);
+	}
+	free(old);
+}
+
+bool library_path_ignored(const char *path) {
+	if (!path || !path[0]) {
+		return false;
+	}
+	pthread_mutex_lock(&skips_lock);
+	bool out = skips_count > 0 && bsearch(&path, skips_paths, (size_t)skips_count, sizeof(char *), skips_cmp) != NULL;
+	pthread_mutex_unlock(&skips_lock);
+	return out;
+}
+
+static void ignored_sql(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+	(void)argc;
+	const char *path = (const char *)sqlite3_value_text(argv[0]);
+	sqlite3_result_int(ctx, library_path_ignored(path) ? 1 : 0);
+}
+
+void library_note_skip(const char *path) {
+	if (!path || !path[0]) {
+		return;
+	}
+	pthread_mutex_lock(&db_lock);
+	if (db) {
+		sqlite3_stmt *stmt = NULL;
+		if (sqlite3_prepare_v2(db,
+							   "INSERT INTO SKIP_COUNTS(path, skips, last_skip) VALUES(?1, 1, strftime('%s','now'))"
+							   " ON CONFLICT(path) DO UPDATE SET skips = skips + 1, last_skip = excluded.last_skip",
+							   -1, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+			sqlite3_step(stmt);
+			sqlite3_finalize(stmt);
+		}
+		skips_refresh_locked();
+	}
+	pthread_mutex_unlock(&db_lock);
+}
+
+// Call with db_lock held.
+static void skips_clear_locked(const char *path) {
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "DELETE FROM SKIP_COUNTS WHERE path = ?1", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+		sqlite3_step(stmt);
+		bool changed = sqlite3_changes(db) > 0;
+		sqlite3_finalize(stmt);
+		if (changed) {
+			skips_refresh_locked();
+		}
+	}
+}
+
+void library_clear_skips(const char *path) {
+	if (!path || !path[0]) {
+		return;
+	}
+	pthread_mutex_lock(&db_lock);
+	skips_clear_locked(path);
+	pthread_mutex_unlock(&db_lock);
+}
+
+int library_ignored_tracks(int max, char ***paths_out, char ***titles_out, char ***artists_out) {
+	*paths_out = NULL;
+	*titles_out = NULL;
+	*artists_out = NULL;
+	if (max <= 0) {
+		return 0;
+	}
+	char **paths = calloc((size_t)max, sizeof(char *));
+	char **titles = calloc((size_t)max, sizeof(char *));
+	char **artists = calloc((size_t)max, sizeof(char *));
+	int n = 0;
+	if (paths && titles && artists) {
+		pthread_mutex_lock(&db_lock);
+		sqlite3_stmt *stmt = NULL;
+		if (db && sqlite3_prepare_v2(db,
+									 "SELECT s.path, COALESCE(m.title, ''), COALESCE(m.artist, '') FROM SKIP_COUNTS s"
+									 " JOIN MEDIA_TABLE m ON m.path = s.path WHERE s.skips >= " LIBRARY_SKIP_LIMIT_STR
+									 " ORDER BY s.last_skip DESC LIMIT ?1",
+									 -1, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_int(stmt, 1, max);
+			while (n < max && sqlite3_step(stmt) == SQLITE_ROW) {
+				const char *p = (const char *)sqlite3_column_text(stmt, 0);
+				const char *t = (const char *)sqlite3_column_text(stmt, 1);
+				const char *a = (const char *)sqlite3_column_text(stmt, 2);
+				if (!p || !p[0]) {
+					continue;
+				}
+				paths[n] = strdup(p);
+				titles[n] = (t && t[0]) ? strdup(t) : NULL;
+				artists[n] = strdup(a ? a : "");
+				if (paths[n]) {
+					n++;
+				}
+			}
+			sqlite3_finalize(stmt);
+		}
+		pthread_mutex_unlock(&db_lock);
+	}
+	if (n == 0) {
+		free(paths);
+		free(titles);
+		free(artists);
+		return 0;
+	}
+	*paths_out = paths;
+	*titles_out = titles;
+	*artists_out = artists;
+	return n;
+}
+
+void library_ignored_free(char **paths, char **titles, char **artists, int count) {
+	for (int i = 0; i < count; i++) {
+		free(paths ? paths[i] : NULL);
+		free(titles ? titles[i] : NULL);
+		free(artists ? artists[i] : NULL);
+	}
+	free(paths);
+	free(titles);
+	free(artists);
 }
 
 // Counts each successful open of a database, including a reopen of the same
@@ -1542,6 +1718,9 @@ bool library_open(const char *db_path) {
 	// And whether a track sits in a folder kept out of the mixes.
 	sqlite3_create_function(db, "excluded", 1, SQLITE_UTF8, NULL, excluded_sql, NULL, NULL);
 
+	// And whether a track has been skipped enough to be resting.
+	sqlite3_create_function(db, "ignored", 1, SQLITE_UTF8, NULL, ignored_sql, NULL, NULL);
+
 	// Where SQLite spills a sort it cannot hold in memory.
 	//
 	// The lists themselves read the sortkey index in order, but the queries
@@ -1582,6 +1761,7 @@ bool library_open(const char *db_path) {
 	album_keys_fill();
 
 	pthread_mutex_lock(&db_lock);
+	skips_refresh_locked();
 	links_check();
 	bump_all_generations(); // a different card is a different set of row ids
 	pthread_mutex_unlock(&db_lock);
@@ -7971,6 +8151,8 @@ void library_record_play(const char *path, const char *name, const char *artist)
 	pthread_mutex_lock(&db_lock);
 	if (db) {
 		library_record_play_locked(path, name, artist, 1);
+		// Heard through: whatever skips it had are forgiven.
+		skips_clear_locked(path);
 	}
 	pthread_mutex_unlock(&db_lock);
 }
@@ -8547,12 +8729,15 @@ static void suggest_run_locked(const char *sql, int a, int b, suggest_list_t *li
 // tracks that are no longer on the card.
 #define SUGGEST_ON_CARD(col) "EXISTS(SELECT 1 FROM MEDIA_TABLE m WHERE m.path = " col ")"
 #define SUGGEST_HEARD(col, n) "EXISTS(SELECT 1 FROM PLAY_COUNTS p WHERE p.path = " col " AND p.plays >= " #n ")"
+// Skipped three times or more: left out of every queue below but Surprise me,
+// which only leaves out the ones still resting (ignored()).
+#define SUGGEST_SKIPPED(col) "EXISTS(SELECT 1 FROM SKIP_COUNTS s WHERE s.path = " col " AND s.skips >= " LIBRARY_SKIP_LIMIT_STR ")"
 
-static const char SUGGEST_SURPRISE_SQL[] = "SELECT path FROM MEDIA_TABLE WHERE NOT excluded(path) ORDER BY RANDOM() LIMIT ?1";
+static const char SUGGEST_SURPRISE_SQL[] = "SELECT path FROM MEDIA_TABLE WHERE NOT excluded(path) AND NOT ignored(path) ORDER BY RANDOM() LIMIT ?1";
 
 // The hits: the 3x most played, of which a random handful.
 static const char SUGGEST_HITS_SQL[] =
-	"SELECT path FROM (SELECT p.path AS path FROM PLAY_COUNTS p WHERE p.plays > 0 AND NOT excluded(p.path) AND " SUGGEST_ON_CARD("p.path")
+	"SELECT path FROM (SELECT p.path AS path FROM PLAY_COUNTS p WHERE p.plays > 0 AND NOT excluded(p.path) AND NOT " SUGGEST_SKIPPED("p.path") " AND " SUGGEST_ON_CARD("p.path")
 	" ORDER BY p.plays DESC, p.updated_at DESC LIMIT ?2) ORDER BY RANDOM() LIMIT ?1";
 
 // The deep cuts: tracks played fewer than twice by the twelve artists played
@@ -8561,19 +8746,19 @@ static const char SUGGEST_DEEP_SQL[] =
 	"SELECT m.path FROM MEDIA_TABLE m WHERE m.artist <> '' AND m.artist IN"
 	" (SELECT artist FROM PLAY_COUNTS WHERE artist <> '' AND plays > 0 GROUP BY artist COLLATE NOCASE"
 	"  ORDER BY SUM(plays) DESC LIMIT 12)"
-	" AND NOT excluded(m.path) AND NOT " SUGGEST_HEARD("m.path", 2) " ORDER BY RANDOM() LIMIT ?1";
+	" AND NOT excluded(m.path) AND NOT " SUGGEST_HEARD("m.path", 2) " AND NOT " SUGGEST_SKIPPED("m.path") " ORDER BY RANDOM() LIMIT ?1";
 
 // Played before, not in the last seven days. The ones heard more than once
 // first, then the ones heard longest ago; the pool is 3x the queue, shuffled.
 static const char SUGGEST_REDISCOVER_SQL[] =
 	"SELECT path FROM (SELECT p.path AS path FROM PLAY_COUNTS p WHERE p.plays > 0"
 	" AND COALESCE(p.updated_at, 0) < CAST(strftime('%s','now') AS INTEGER) - 7 * 86400"
-	" AND NOT excluded(p.path) AND " SUGGEST_ON_CARD("p.path") " ORDER BY (p.plays >= 2) DESC, p.updated_at ASC LIMIT ?2)"
+	" AND NOT excluded(p.path) AND NOT " SUGGEST_SKIPPED("p.path") " AND " SUGGEST_ON_CARD("p.path") " ORDER BY (p.plays >= 2) DESC, p.updated_at ASC LIMIT ?2)"
 	" ORDER BY RANDOM() LIMIT ?1";
 
 // Never played, at most one per album, so the queue wanders across the card.
 static const char SUGGEST_UNHEARD_SQL[] =
-	"SELECT (SELECT m.path FROM MEDIA_TABLE m WHERE m.album = a.album AND NOT excluded(m.path) AND NOT " SUGGEST_HEARD("m.path", 1)
+	"SELECT (SELECT m.path FROM MEDIA_TABLE m WHERE m.album = a.album AND NOT excluded(m.path) AND NOT " SUGGEST_SKIPPED("m.path") " AND NOT " SUGGEST_HEARD("m.path", 1)
 	" ORDER BY RANDOM() LIMIT 1)"
 	" FROM (SELECT m.album AS album FROM MEDIA_TABLE m WHERE NOT excluded(m.path) AND NOT " SUGGEST_HEARD("m.path", 1)
 	" GROUP BY m.album ORDER BY RANDOM() LIMIT ?1) a";
@@ -8595,8 +8780,10 @@ int library_suggest(library_suggest_t kind, int max, char ***paths_out) {
 	if (max <= 0) {
 		return 0;
 	}
-	if (max > 200) {
-		max = 200;
+	bool trip = kind == LIBRARY_SUGGEST_TRIP_RANDOM || kind == LIBRARY_SUGGEST_TRIP_ORDER;
+	int cap = trip ? LIBRARY_TRIP_MAX : 200;
+	if (max > cap) {
+		max = cap;
 	}
 	suggest_list_t list = {calloc((size_t)max, sizeof(char *)), 0, max};
 	if (!list.paths) {
@@ -8645,6 +8832,27 @@ int library_suggest(library_suggest_t kind, int max, char ***paths_out) {
 	case LIBRARY_SUGGEST_FAVOURITE:
 		suggest_run_locked(SUGGEST_HITS_SQL, 1, 20, &list);
 		break;
+	case LIBRARY_SUGGEST_TRIP_RANDOM:
+	case LIBRARY_SUGGEST_TRIP_ORDER: {
+		// Paths are unique in MEDIA_TABLE, so no suggest_push: its duplicate
+		// check is quadratic, and this list runs to thousands.
+		sqlite3_stmt *stmt = NULL;
+		const char *sql = kind == LIBRARY_SUGGEST_TRIP_RANDOM
+							  ? "SELECT path FROM MEDIA_TABLE WHERE excluded(path) ORDER BY RANDOM() LIMIT ?1"
+							  : "SELECT path FROM MEDIA_TABLE WHERE excluded(path) ORDER BY path COLLATE NOCASE LIMIT ?1";
+		if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_int(stmt, 1, max);
+			while (list.count < list.cap && sqlite3_step(stmt) == SQLITE_ROW) {
+				const char *p = (const char *)sqlite3_column_text(stmt, 0);
+				char *copy = (p && p[0]) ? strdup(p) : NULL;
+				if (copy) {
+					list.paths[list.count++] = copy;
+				}
+			}
+			sqlite3_finalize(stmt);
+		}
+		break;
+	}
 	}
 	pthread_mutex_unlock(&db_lock);
 

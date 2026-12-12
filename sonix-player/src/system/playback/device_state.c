@@ -1513,8 +1513,35 @@ static void playlist_resync_to_current(void) {
 	playlist_load_folder(folder, filename);
 }
 
+// Next pressed on a track that had played for less than ten seconds: a skip,
+// counted so that a track skipped again and again stops being dealt (see
+// library_note_skip). Only music from the card, playing, and long enough to be
+// a song; the same exceptions as the play count.
+static void note_early_skip(void) {
+	device_state_t state;
+	device_state_get(&state);
+	if (!state.current_file[0] || state.live || state.status != AUDIO_STATUS_PLAYING) {
+		return;
+	}
+	if (strcmp(state.current_file, current_track_counted_file) != 0 || current_track_counted) {
+		return;
+	}
+	if (current_track_listened_secs >= 10.0 || state.progress_current_secs >= 10.0 ||
+		(state.progress_total_secs > 0 && state.progress_total_secs < 30.0)) {
+		return;
+	}
+	const char *f = state.current_file;
+	if (audiobook_is_playing() || podcastcache_is_episode(f) || qobuzcache_owns(f) || tidalcache_owns(f) ||
+		soundcloudcache_is_soundcloud_path(f) || jellyfincache_owns(f) || subsonicstream_owns(f) ||
+		library_path_excluded(f)) {
+		return;
+	}
+	library_note_skip(f);
+}
+
 bool device_state_next(char *out_path, size_t out_size) {
 	char path[512];
+	note_early_skip();
 	playlist_resync_to_current();
 
 	// The same step a track running out would take. Without this the two

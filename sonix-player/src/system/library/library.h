@@ -896,11 +896,16 @@ typedef enum {
 	LIBRARY_SUGGEST_UNHEARD,	  // never played, one track per album
 	LIBRARY_SUGGEST_FAVOURITE,	  // one track from the twenty most played, as a
 								  // Smart Mix seed
+	LIBRARY_SUGGEST_TRIP_RANDOM,  // "Mix viagem": only the folders kept out of the
+								  // mixes, shuffled across all of them
+	LIBRARY_SUGGEST_TRIP_ORDER,	  // the same tracks, folder by folder in path order
 } library_suggest_t;
 
 // Fills *paths_out with up to `max` distinct paths of files the library index
 // holds, in the order they should be played. Returns how many; free with
 // library_suggest_free(). Blocks on the database: call it off the GUI thread.
+// The Mix viagem kinds take up to LIBRARY_TRIP_MAX; the others are held to 200.
+#define LIBRARY_TRIP_MAX 2000
 int library_suggest(library_suggest_t kind, int max, char ***paths_out);
 void library_suggest_free(char **paths, int count);
 
@@ -911,6 +916,17 @@ void library_suggest_free(char **paths, int count);
 void library_set_excluded_folders(const char *list);
 bool library_path_excluded(const char *path);
 bool library_has_excluded_folders(void);
+
+// Tracks skipped before ten seconds were heard. LIBRARY_SKIP_LIMIT skips make a
+// track "ignored": the For you queues leave it out, shuffles pass over it while
+// it rests (some days after its last skip), and library_ignored_tracks lists
+// it. A play heard through wipes the count. Thread-safe.
+#define LIBRARY_SKIP_LIMIT_STR "3"
+void library_note_skip(const char *path);
+void library_clear_skips(const char *path);
+bool library_path_ignored(const char *path);
+int library_ignored_tracks(int max, char ***paths_out, char ***titles_out, char ***artists_out);
+void library_ignored_free(char **paths, char **titles, char **artists, int count);
 // Kept on disk, one folder a line; load once at boot, save from the settings page
 // (which also applies the list). library_excluded_folders copies the current list.
 void library_load_excluded_folders(void);

@@ -180,8 +180,22 @@ static bool skip_excluded(size_t entry) {
 
 // The next place in `order` after `from` that is not skipped; entry_count when
 // there is none.
+// A track skipped again and again (library_path_ignored) is passed over too, while
+// there is anything else left to deal; when only those remain, they play.
+static bool entry_is_ignored(size_t entry) {
+	const char *p = entry_path(entry);
+	return p && library_path_ignored(p);
+}
+
 static size_t next_pos(size_t from) {
 	size_t p = from + 1;
+	while (p < entry_count && order && (skip_excluded(order[p]) || (shuffling() && entry_is_ignored(order[p])))) {
+		p++;
+	}
+	if (p < entry_count) {
+		return p;
+	}
+	p = from + 1;
 	while (p < entry_count && order && skip_excluded(order[p])) {
 		p++;
 	}

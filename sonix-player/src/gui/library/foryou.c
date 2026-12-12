@@ -9,6 +9,8 @@
 #include <unistd.h>
 
 #include "src/gui/library/geniusui.h"
+#include "src/gui/library/medialist.h"
+#include "src/system/core/lang.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/popover.h"
@@ -71,7 +73,8 @@ static void foryou_done(void *user) {
 static void *foryou_worker(void *user) {
 	foryou_job_t *job = user;
 	thread_be_low_priority("for you");
-	int want = job->kind == LIBRARY_SUGGEST_FAVOURITE ? 1 : FORYOU_QUEUE;
+	bool trip = job->kind == LIBRARY_SUGGEST_TRIP_RANDOM || job->kind == LIBRARY_SUGGEST_TRIP_ORDER;
+	int want = job->kind == LIBRARY_SUGGEST_FAVOURITE ? 1 : trip ? LIBRARY_TRIP_MAX : FORYOU_QUEUE;
 	job->count = library_suggest(job->kind, want, &job->paths);
 	// The post queue is only full for a moment; keep trying rather than lose
 	// the result and leave the busy card up.
@@ -126,6 +129,39 @@ static void foryou_action(void *user) { foryou_start((library_suggest_t)(intptr_
 
 void foryou_surprise(void) { foryou_start(LIBRARY_SUGGEST_SURPRISE); }
 
+// Mix viagem: the folders kept out of the mixes, and only those. Asked first
+// whether shuffled (across every one of those folders) or in order.
+static void foryou_trip(void *user) {
+	(void)user;
+	if (!library_has_excluded_folders()) {
+		gui_notify_popup("foryou_trip_no_folders");
+		return;
+	}
+	popover_item_t items[2] = {
+		{"foryou_trip_random", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_RANDOM, false, false},
+		{"foryou_trip_order", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_ORDER, false, false},
+	};
+	popover_show(lv_screen_active(), items, 2);
+}
+
+// The tracks skipped three times or more, as a list that plays like any other.
+static void foryou_ignored(void *user) {
+	(void)user;
+	if (!gui_card_available()) {
+		gui_notify_no_card();
+		return;
+	}
+	char **paths = NULL, **titles = NULL, **artists = NULL;
+	int n = library_ignored_tracks(500, &paths, &titles, &artists);
+	if (n <= 0) {
+		gui_notify_popup("foryou_ignored_empty");
+		return;
+	}
+	medialist_open_paths(tr("foryou_ignored"), (const char *const *)paths, (const char *const *)titles,
+						 (const char *const *)artists, n, NULL);
+	library_ignored_free(paths, titles, artists, n);
+}
+
 void foryou_open(lv_obj_t *anchor) {
 	if (!anchor) {
 		// The tile or menu row that was just tapped, while its click is still
@@ -133,14 +169,16 @@ void foryou_open(lv_obj_t *anchor) {
 		lv_obj_t *active = lv_indev_active() ? lv_indev_get_active_obj() : NULL;
 		anchor = (active && lv_obj_is_visible(active)) ? active : lv_screen_active();
 	}
-	popover_item_t items[5];
+	popover_item_t items[7];
 	int n = 0;
 	items[n++] = (popover_item_t){"foryou_surprise", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_SURPRISE, false, false};
 	items[n++] = (popover_item_t){"foryou_mix", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_MIX, false, false};
 	items[n++] = (popover_item_t){"foryou_rediscover", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_REDISCOVER, false, false};
 	items[n++] = (popover_item_t){"foryou_unheard", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_UNHEARD, false, false};
+	items[n++] = (popover_item_t){"foryou_trip", foryou_trip, NULL, false, false};
 	if (geniusui_available()) {
 		items[n++] = (popover_item_t){"foryou_smartmix", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_FAVOURITE, false, false};
 	}
+	items[n++] = (popover_item_t){"foryou_ignored", foryou_ignored, NULL, false, false};
 	popover_show(anchor, items, n);
 }
