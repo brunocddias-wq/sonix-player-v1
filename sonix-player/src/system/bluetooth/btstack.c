@@ -28,11 +28,16 @@
 #define PROPS_IFACE "org.freedesktop.DBus.Properties"
 #define OBJMAN_IFACE "org.freedesktop.DBus.ObjectManager"
 
-// The player's agent. NoInputNoOutput because the device has neither a keypad
-// nor a display the other end can be asked to compare a number on: pairing is
-// Just Works, which is what every pair of headphones expects anyway.
+// The player's agent. DisplayYesNo, as a phone declares itself: headphones and
+// speakers (NoInputNoOutput) still pair Just Works with it, exactly as they do
+// with a phone, while a car head unit -- which shows a six-digit code and
+// insists on MITM protection -- gets the numeric comparison it requires. With
+// NoInputNoOutput a Toyota answered every pairing with "Authentication
+// Failure": the two declared capabilities left no model that satisfied it.
+// The comparison itself is accepted by the agent (the user tapped the device);
+// the car asks its own driver to confirm the code on its screen.
 #define AGENT_PATH "/org/sonix/bluetooth/agent"
-#define AGENT_CAPABILITY "NoInputNoOutput"
+#define AGENT_CAPABILITY "DisplayYesNo"
 
 // The A2DP sink UUID, which is what separates a pair of headphones from a phone
 // in a scan list.
