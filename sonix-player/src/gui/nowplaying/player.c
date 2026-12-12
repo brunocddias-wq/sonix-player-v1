@@ -7604,13 +7604,21 @@ bool player_sheet_is_open(void) { return sheet_open; }
 
 bool player_sheet_drag_active(void) { return drag_committed; }
 
+// Nothing to show while another mode owns the sound: the sheet is about a
+// track this player is playing, and while the Bluetooth receiver is actually
+// receiving, the track is on somebody else's machine -- an opened sheet would
+// show the last thing played here, paused, over music coming out of the jack.
+// A receiver that is only switched on and waiting for a phone owns nothing
+// yet, so the player opens as usual then.
+static bool sheet_can_open(void) { return !btreceiver_is_streaming(); }
+
 void player_sheet_open(bool animate) {
-	// Nothing to show while another mode owns the sound: the sheet is about a
-	// track this player is playing, and in Bluetooth receiver mode the track is
-	// on somebody else's machine. Refusing to open is the honest answer -- an
-	// opened sheet would show the last thing played here, paused, over music
-	// that is coming out of the jack right now.
-	if (btreceiver_is_active()) {
+	if (!sheet_can_open()) {
+		// A drag may already have pulled the sheet part way in: send it back
+		// out rather than leave it hanging half across the page.
+		if (!sheet_open) {
+			player_sheet_close(animate);
+		}
 		return;
 	}
 
@@ -7725,6 +7733,9 @@ static void sheet_drag_cb(lv_event_t *e) {
 		sheet_leaving_for_queue = false;
 		if (opening == sheet_open) {
 			return; // dragging the wrong way for the current state
+		}
+		if (opening && !sheet_can_open()) {
+			return; // it would only be pulled in to be refused at the release
 		}
 
 		lv_indev_get_point(indev, &drag_start_point);
