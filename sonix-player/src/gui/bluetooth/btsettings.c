@@ -10,6 +10,7 @@
 #include "src/gui/bluetooth/btaudio.h"
 #include "src/gui/bluetooth/btreceiversession.h"
 #include "src/gui/bluetooth/btreceiverpage.h"
+#include "src/system/bluetooth/btreceiver.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
@@ -630,8 +631,14 @@ static void switch_changed_cb(lv_event_t *e) {
 	// screen. Turning the radio off here would cut a stream the user cannot see
 	// from this page; stop it from the receiver's card first, as the control
 	// centre already requires.
+	// One that is only waiting for a phone has nothing to cut, and no card to
+	// stop it from (the card shows only while something is received): end it
+	// and let the switch go off.
+	if (!on && btreceiversession_in_use() && !btreceiver_is_active()) {
+		btreceiversession_end();
+	}
 	if (!on && btreceiversession_in_use()) {
-		lv_obj_remove_state(bt_switch, LV_STATE_CHECKED);
+		lv_obj_add_state(bt_switch, LV_STATE_CHECKED); // refused: it stays on
 		gui_notify_popup("btreceiver_radios_held");
 		return;
 	}
