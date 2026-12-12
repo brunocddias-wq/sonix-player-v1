@@ -10,6 +10,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/audio/dacpage.h"
+#include "src/gui/audio/dachub.h"
 #include "src/gui/bluetooth/btsettings.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/library/browser.h"
@@ -196,24 +197,7 @@ static void open_home_music(void) {
 // side by side instead of one under More and the other under Wireless ->
 // Bluetooth. USB is the cable to a computer; Bluetooth is the receiver, a
 // phone sending its music here.
-static void dac_choose_usb(void *user) {
-	(void)user;
-	switch_screen(dacpage_screen);
-}
-
-static void dac_choose_bluetooth(void *user) {
-	(void)user;
-	btsettings_open_receiver();
-}
-
-static void open_home_dac(void) {
-	static const popover_item_t items[] = {
-		{"dac_choose_usb", dac_choose_usb, NULL, false, false},
-		{"dac_choose_bluetooth", dac_choose_bluetooth, NULL, false, false},
-	};
-	lv_obj_t *anchor = menu_grid ? lv_obj_get_child(menu_grid, 3) : NULL;
-	popover_show(anchor ? anchor : lv_screen_active(), items, 2);
-}
+// It opens its own page (dachub.c), laid out like Music.
 
 // Only this grid opts into hidden captions. Reapply after its geometry changes
 // so the larger icons fit the space left by each theme, header and footer.
@@ -564,7 +548,7 @@ void main_menu_init(gui_config_t *cfg) {
 		{"music", &icon_menu_music, NULL, open_home_music},
 		{"streaming", &icon_menu_streaming, &streaming_screen, NULL},
 		{"wireless", &icon_menu_wireless, &wireless_screen, NULL},
-		{"dac", &icon_menu_dac, NULL, open_home_dac},
+		{"dac", &icon_menu_dac, &dachub_screen, NULL},
 		// The door to the More page, which holds Audiobooks and anything else
 		// that does not fit. The main menu has exactly six tiles, and one of
 		// them has to be able to keep growing.
