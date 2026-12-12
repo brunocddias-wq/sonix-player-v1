@@ -757,12 +757,23 @@ static void on_call(dbus_conn_t *c, const dbus_msg_t *m, void *user) {
 		return;
 	}
 
-	// A PIN or a passkey cannot be produced by a device with no keypad. Refused
-	// explicitly, because that is an answer: bluez gives up at once instead of
-	// waiting for a reply that was never coming.
-	if (strcmp(m->member, "RequestPinCode") == 0 || strcmp(m->member, "RequestPasskey") == 0) {
-		fprintf(stderr, "btstack: agent %s -> refused (no keypad on this device)\n", m->member);
-		dbus_error(c, m, "org.bluez.Error.Rejected", "no input on this device");
+	// A PIN or a passkey cannot be typed on a device with no keypad, but legacy
+	// pairing still asks for one -- car head units especially (a Toyota calls it
+	// the "Passkey" and ships it as 0000). Refusing failed every such pairing
+	// with "put the headphones in pairing mode". 0000 is the code audio devices
+	// without a keypad have always used, so it is what is answered.
+	if (strcmp(m->member, "RequestPinCode") == 0) {
+		fprintf(stderr, "btstack: agent RequestPinCode -> 0000\n");
+		dbus_writer_t *w = dbus_reply_begin(c, m, "s");
+		dbus_w_string(w, "0000");
+		dbus_reply_send(c);
+		return;
+	}
+	if (strcmp(m->member, "RequestPasskey") == 0) {
+		fprintf(stderr, "btstack: agent RequestPasskey -> 0\n");
+		dbus_writer_t *w = dbus_reply_begin(c, m, "u");
+		dbus_w_u32(w, 0);
+		dbus_reply_send(c);
 		return;
 	}
 
