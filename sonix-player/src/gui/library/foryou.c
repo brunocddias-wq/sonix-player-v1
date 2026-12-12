@@ -12,6 +12,7 @@
 #include "src/gui/library/medialist.h"
 #include "src/system/core/lang.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/shell/confirm.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/switcher.h"
@@ -140,12 +141,12 @@ static void foryou_trip(void *user) {
 		gui_notify_popup("foryou_trip_no_folders");
 		return;
 	}
-	popover_item_t items[3] = {
-		{"foryou_back", foryou_back, NULL, false, false},
-		{"foryou_trip_random", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_RANDOM, false, false},
-		{"foryou_trip_order", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_ORDER, false, false},
-	};
-	popover_show(lv_screen_active(), items, 3);
+	// The system's own question card: what is about to play, then the two
+	// ways of playing it. A tap outside puts it away.
+	confirm_show_with_cancel("foryou_trip", "foryou_trip_message", "foryou_trip_random", foryou_action,
+							 (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_RANDOM, "foryou_trip_order", foryou_action,
+							 (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_ORDER);
+	confirm_dismiss_outside();
 }
 
 // The tracks skipped three times or more, as a list that plays like any other.

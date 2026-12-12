@@ -89,9 +89,17 @@ static void ok_cb(lv_event_t *e) {
 // Taps on the dark surround are swallowed, not treated as a "no": a scan or a
 // deletion is worth an explicit answer, and a stray tap beside the card that
 // dismissed the question would read as the dialog having done something.
+// Set by confirm_dismiss_outside() for the card just shown: a tap on the dimmed
+// page around it puts it away with neither action. Cleared by every show.
+static bool dismiss_outside;
+
 static void veil_cb(lv_event_t *e) {
-	(void)e;
+	if (dismiss_outside && lv_event_get_target(e) == (void *)veil) {
+		confirm_close();
+	}
 }
+
+void confirm_dismiss_outside(void) { dismiss_outside = true; }
 
 static lv_obj_t *make_button(lv_obj_t *parent, const char *text, bool accent, lv_event_cb_t cb,
 							 lv_obj_t **label_out) {
@@ -222,6 +230,7 @@ void confirm_show_with_cancel(const char *title, const char *message, const char
 		return;
 	}
 
+	dismiss_outside = false;
 	pending_action = on_ok;
 	pending_user = user;
 	pending_cancel = on_cancel;

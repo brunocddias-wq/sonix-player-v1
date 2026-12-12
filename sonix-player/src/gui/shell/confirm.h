@@ -31,6 +31,11 @@ void confirm_notice(const char *title, const char *message);
 
 void confirm_close(void);
 
+// Call right after a show: a tap outside the card closes it without running
+// either action. For a choice between two ways of doing something, where
+// neither button means "no".
+void confirm_dismiss_outside(void);
+
 // Whether the card is up. A page with a back guard of its own asks before it
 // takes the chevron: a question on top of the page is the first thing to put
 // away, not the page itself.
