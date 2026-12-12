@@ -320,6 +320,154 @@ static const char *const SORT_INDEXES[] = {
 static sqlite3 *db;
 static pthread_mutex_t db_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// ---------------------------------------------------------------------------
+// folders kept out of the mixes
+//
+// Music the user keeps on the card for someone else -- found by search, listed
+// under its artist and album like everything else -- but never picked for
+// them: not by For you, the Smart Mix, a library-wide shuffle, nor counted in
+// the listening statistics. Stored as absolute folder paths; a track is out
+// when its path lies under one of them.
+// ---------------------------------------------------------------------------
+
+#define EXCLUDED_MAX 32
+#define EXCLUDED_PATH_MAX 512
+
+static pthread_mutex_t excluded_lock = PTHREAD_MUTEX_INITIALIZER;
+static char excluded_dirs[EXCLUDED_MAX][EXCLUDED_PATH_MAX];
+static size_t excluded_lens[EXCLUDED_MAX];
+static int excluded_count;
+
+void library_set_excluded_folders(const char *list) {
+	pthread_mutex_lock(&excluded_lock);
+	excluded_count = 0;
+	const char *p = list ? list : "";
+	while (*p && excluded_count < EXCLUDED_MAX) {
+		const char *end = strchr(p, '|');
+		size_t len = end ? (size_t)(end - p) : strlen(p);
+		while (len > 1 && p[len - 1] == '/') {
+			len--; // "/a/b/" and "/a/b" are the same folder
+		}
+		if (len > 0 && len < EXCLUDED_PATH_MAX) {
+			memcpy(excluded_dirs[excluded_count], p, len);
+			excluded_dirs[excluded_count][len] = '\0';
+			excluded_lens[excluded_count] = len;
+			excluded_count++;
+		}
+		if (!end) {
+			break;
+		}
+		p = end + 1;
+	}
+	pthread_mutex_unlock(&excluded_lock);
+}
+
+bool library_path_excluded(const char *path) {
+	if (!path || !path[0]) {
+		return false;
+	}
+	bool out = false;
+	pthread_mutex_lock(&excluded_lock);
+	for (int i = 0; i < excluded_count && !out; i++) {
+		size_t len = excluded_lens[i];
+		out = strncmp(path, excluded_dirs[i], len) == 0 && (path[len] == '/' || path[len] == '\0');
+	}
+	pthread_mutex_unlock(&excluded_lock);
+	return out;
+}
+
+bool library_has_excluded_folders(void) {
+	pthread_mutex_lock(&excluded_lock);
+	bool any = excluded_count > 0;
+	pthread_mutex_unlock(&excluded_lock);
+	return any;
+}
+
+// The list lives in a file of its own beside device_config.ini, one folder a
+// line: the config store holds values of a hundred-odd characters, and a few
+// folder paths together are longer than that.
+static void excluded_file_path(char *out, size_t size) {
+	const char *cp = config_path();
+	const char *slash = cp ? strrchr(cp, '/') : NULL;
+	if (slash) {
+		snprintf(out, size, "%.*s/excluded_folders.txt", (int)(slash - cp), cp);
+	} else {
+		snprintf(out, size, "/usr/data/excluded_folders.txt");
+	}
+}
+
+void library_load_excluded_folders(void) {
+	char path[600];
+	excluded_file_path(path, sizeof(path));
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		library_set_excluded_folders("");
+		return;
+	}
+	size_t cap = EXCLUDED_MAX * (EXCLUDED_PATH_MAX + 1) + 1;
+	char *joined = calloc(1, cap);
+	char line[EXCLUDED_PATH_MAX + 8];
+	while (joined && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (!line[0]) {
+			continue;
+		}
+		size_t used = strlen(joined);
+		snprintf(joined + used, cap - used, "%s%s", used ? "|" : "", line);
+	}
+	fclose(f);
+	library_set_excluded_folders(joined ? joined : "");
+	free(joined);
+}
+
+bool library_save_excluded_folders(const char *const *dirs, int count) {
+	char path[600], tmp[620];
+	excluded_file_path(path, sizeof(path));
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	size_t cap = EXCLUDED_MAX * (EXCLUDED_PATH_MAX + 1) + 1;
+	char *joined = calloc(1, cap);
+	FILE *f = fopen(tmp, "w");
+	for (int i = 0; i < count && i < EXCLUDED_MAX; i++) {
+		if (!dirs[i] || !dirs[i][0]) {
+			continue;
+		}
+		if (f) {
+			fprintf(f, "%s\n", dirs[i]);
+		}
+		if (joined) {
+			size_t used = strlen(joined);
+			snprintf(joined + used, cap - used, "%s%s", used ? "|" : "", dirs[i]);
+		}
+	}
+	bool ok = false;
+	if (f) {
+		fflush(f);
+		fsync(fileno(f));
+		ok = fclose(f) == 0 && rename(tmp, path) == 0;
+	}
+	library_set_excluded_folders(joined ? joined : "");
+	free(joined);
+	return ok;
+}
+
+int library_excluded_folders(char (*out)[512], int max) {
+	pthread_mutex_lock(&excluded_lock);
+	int n = 0;
+	for (int i = 0; i < excluded_count && n < max; i++) {
+		snprintf(out[n++], 512, "%s", excluded_dirs[i]);
+	}
+	pthread_mutex_unlock(&excluded_lock);
+	return n;
+}
+
+// excluded(path) for the SQL that picks tracks on its own. Not deterministic:
+// the list changes while the database stays open.
+static void excluded_sql(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+	(void)argc;
+	const char *path = (const char *)sqlite3_value_text(argv[0]);
+	sqlite3_result_int(ctx, library_path_excluded(path) ? 1 : 0);
+}
+
 // Counts each successful open of a database, including a reopen of the same
 // card. Backs library_session(): a playlist write that started on one open is
 // refused once the card under it has changed. Zero while the database is closed.
@@ -1390,6 +1538,9 @@ bool library_open(const char *db_path) {
 
 	// And whose an album is, for telling apart two records with one name.
 	sqlite3_create_function(db, "albumkey", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, albumkey_sql, NULL, NULL);
+
+	// And whether a track sits in a folder kept out of the mixes.
+	sqlite3_create_function(db, "excluded", 1, SQLITE_UTF8, NULL, excluded_sql, NULL, NULL);
 
 	// Where SQLite spills a sort it cannot hold in memory.
 	//
@@ -8397,11 +8548,11 @@ static void suggest_run_locked(const char *sql, int a, int b, suggest_list_t *li
 #define SUGGEST_ON_CARD(col) "EXISTS(SELECT 1 FROM MEDIA_TABLE m WHERE m.path = " col ")"
 #define SUGGEST_HEARD(col, n) "EXISTS(SELECT 1 FROM PLAY_COUNTS p WHERE p.path = " col " AND p.plays >= " #n ")"
 
-static const char SUGGEST_SURPRISE_SQL[] = "SELECT path FROM MEDIA_TABLE ORDER BY RANDOM() LIMIT ?1";
+static const char SUGGEST_SURPRISE_SQL[] = "SELECT path FROM MEDIA_TABLE WHERE NOT excluded(path) ORDER BY RANDOM() LIMIT ?1";
 
 // The hits: the 3x most played, of which a random handful.
 static const char SUGGEST_HITS_SQL[] =
-	"SELECT path FROM (SELECT p.path AS path FROM PLAY_COUNTS p WHERE p.plays > 0 AND " SUGGEST_ON_CARD("p.path")
+	"SELECT path FROM (SELECT p.path AS path FROM PLAY_COUNTS p WHERE p.plays > 0 AND NOT excluded(p.path) AND " SUGGEST_ON_CARD("p.path")
 	" ORDER BY p.plays DESC, p.updated_at DESC LIMIT ?2) ORDER BY RANDOM() LIMIT ?1";
 
 // The deep cuts: tracks played fewer than twice by the twelve artists played
@@ -8410,21 +8561,21 @@ static const char SUGGEST_DEEP_SQL[] =
 	"SELECT m.path FROM MEDIA_TABLE m WHERE m.artist <> '' AND m.artist IN"
 	" (SELECT artist FROM PLAY_COUNTS WHERE artist <> '' AND plays > 0 GROUP BY artist COLLATE NOCASE"
 	"  ORDER BY SUM(plays) DESC LIMIT 12)"
-	" AND NOT " SUGGEST_HEARD("m.path", 2) " ORDER BY RANDOM() LIMIT ?1";
+	" AND NOT excluded(m.path) AND NOT " SUGGEST_HEARD("m.path", 2) " ORDER BY RANDOM() LIMIT ?1";
 
 // Played before, not in the last seven days. The ones heard more than once
 // first, then the ones heard longest ago; the pool is 3x the queue, shuffled.
 static const char SUGGEST_REDISCOVER_SQL[] =
 	"SELECT path FROM (SELECT p.path AS path FROM PLAY_COUNTS p WHERE p.plays > 0"
 	" AND COALESCE(p.updated_at, 0) < CAST(strftime('%s','now') AS INTEGER) - 7 * 86400"
-	" AND " SUGGEST_ON_CARD("p.path") " ORDER BY (p.plays >= 2) DESC, p.updated_at ASC LIMIT ?2)"
+	" AND NOT excluded(p.path) AND " SUGGEST_ON_CARD("p.path") " ORDER BY (p.plays >= 2) DESC, p.updated_at ASC LIMIT ?2)"
 	" ORDER BY RANDOM() LIMIT ?1";
 
 // Never played, at most one per album, so the queue wanders across the card.
 static const char SUGGEST_UNHEARD_SQL[] =
-	"SELECT (SELECT m.path FROM MEDIA_TABLE m WHERE m.album = a.album AND NOT " SUGGEST_HEARD("m.path", 1)
+	"SELECT (SELECT m.path FROM MEDIA_TABLE m WHERE m.album = a.album AND NOT excluded(m.path) AND NOT " SUGGEST_HEARD("m.path", 1)
 	" ORDER BY RANDOM() LIMIT 1)"
-	" FROM (SELECT m.album AS album FROM MEDIA_TABLE m WHERE NOT " SUGGEST_HEARD("m.path", 1)
+	" FROM (SELECT m.album AS album FROM MEDIA_TABLE m WHERE NOT excluded(m.path) AND NOT " SUGGEST_HEARD("m.path", 1)
 	" GROUP BY m.album ORDER BY RANDOM() LIMIT ?1) a";
 
 static void suggest_shuffle_tail(suggest_list_t *list, int from) {

@@ -160,6 +160,44 @@ static bool shuffling(void) {
 	return (mode == PLAYBACK_MODE_SHUFFLE || mode == PLAYBACK_MODE_SHUFFLE_REPEAT) && !ordered_queue;
 }
 
+// Folders the user keeps out of the mixes (library_set_excluded_folders) are
+// kept out of a shuffle too: the deal passes over their tracks. Unless the
+// shuffle was started on one of them -- shuffling the excluded folder itself is
+// asking for exactly those tracks.
+static bool play_excluded = false;
+
+static bool entry_is_excluded(size_t entry) {
+	if (!library_has_excluded_folders()) {
+		return false;
+	}
+	const char *p = entry_path(entry);
+	return p && library_path_excluded(p);
+}
+
+static bool skip_excluded(size_t entry) {
+	return shuffling() && !play_excluded && entry_is_excluded(entry);
+}
+
+// The next place in `order` after `from` that is not skipped; entry_count when
+// there is none.
+static size_t next_pos(size_t from) {
+	size_t p = from + 1;
+	while (p < entry_count && order && skip_excluded(order[p])) {
+		p++;
+	}
+	return p;
+}
+
+// A fresh deal starting on a skipped track moves on to the first that is not.
+static void skip_excluded_head(void) {
+	if (order && pos < entry_count && skip_excluded(order[pos])) {
+		size_t p = next_pos(pos);
+		if (p < entry_count) {
+			pos = p;
+		}
+	}
+}
+
 // Bumped by everything that changes the entries or the order. The on-disk
 // mirror of the queue only rewrites its list when this moves.
 static unsigned revision = 0;
@@ -393,6 +431,7 @@ static void order_shuffle_from(size_t current_entry) {
 		}
 	}
 	pos = 0;
+	play_excluded = entry_is_excluded(current_entry);
 	revision++;
 }
 
@@ -436,6 +475,7 @@ static void order_shuffle_round(void) {
 		memcpy(order, next_round_order, entry_count * sizeof(*order));
 		clear_next_round();
 		pos = 0;
+		skip_excluded_head();
 		revision++;
 		return;
 	}
@@ -453,6 +493,7 @@ static void order_shuffle_round(void) {
 	}
 
 	pos = 0;
+	skip_excluded_head();
 	revision++;
 }
 
@@ -467,6 +508,9 @@ static void order_shuffle_round(void) {
 // though it began at the current track.
 static void order_shuffle_upcoming(void) {
 	clear_next_round();
+	if (order && pos < entry_count) {
+		play_excluded = entry_is_excluded(order[pos]);
+	}
 	if (!order || entry_count < 3 || pos + 2 >= entry_count) {
 		return; // nothing ahead but the next one, and one entry cannot be shuffled
 	}
@@ -1244,7 +1288,7 @@ bool playlist_peek_auto(char *out, size_t out_size) {
 	if (!entry_count || !out || !out_size) {
 		return false;
 	}
-	size_t next = pos + 1;
+	size_t next = shuffling() ? next_pos(pos) : pos + 1;
 	if (!ordered_queue && mode == PLAYBACK_MODE_REPEAT_ONE) {
 		next = pos;
 	} else if (!ordered_queue && mode == PLAYBACK_MODE_REPEAT_ALL) {
@@ -1260,11 +1304,18 @@ bool playlist_peek_crossfade(char *out, size_t out_size) {
 	if (!entry_count || !out || !out_size) {
 		return false;
 	}
-	if (!ordered_queue && mode == PLAYBACK_MODE_SHUFFLE_REPEAT && pos + 1 >= entry_count) {
+	if (!ordered_queue && mode == PLAYBACK_MODE_SHUFFLE_REPEAT && next_pos(pos) >= entry_count) {
 		if (!ensure_next_round()) {
 			return false;
 		}
-		const char *path = entry_path(next_round_order[0]);
+		size_t first = 0;
+		while (first + 1 < next_round_count && skip_excluded(next_round_order[first])) {
+			first++;
+		}
+		if (skip_excluded(next_round_order[first])) {
+			first = 0;
+		}
+		const char *path = entry_path(next_round_order[first]);
 		if (!path) {
 			return false;
 		}
@@ -1300,19 +1351,19 @@ bool playlist_advance_auto(char *out, size_t out_size) {
 		// Once through the deal, then stop -- the same ending normal play has,
 		// in a different order. Going round again is what the mode after this
 		// one is for.
-		if (pos + 1 >= entry_count) {
+		if (next_pos(pos) >= entry_count) {
 			return false;
 		}
-		pos++;
+		pos = next_pos(pos);
 		break;
 	case PLAYBACK_MODE_SHUFFLE_REPEAT:
 		// And round again -- on a new deal. What repeats is the shuffling, not
 		// the sequence it produced: the same random order for ever is random
 		// exactly once.
-		if (pos + 1 >= entry_count) {
+		if (next_pos(pos) >= entry_count) {
 			order_shuffle_round();
 		} else {
-			pos++;
+			pos = next_pos(pos);
 		}
 		break;
 	case PLAYBACK_MODE_NORMAL:
@@ -1332,10 +1383,12 @@ bool playlist_next(char *out, size_t out_size) {
 	// Pressing next past the end of a shuffled deal asks for more, so it deals
 	// again -- unlike a track ending there, which stops (or comes round, in
 	// shuffle-repeat). A button pressed on purpose is not the end of a queue.
-	if (shuffling() && pos + 1 >= entry_count) {
+	if (shuffling() && next_pos(pos) >= entry_count) {
 		// Pressing next past the end of a deal asks for more, so a new one is
 		// dealt and played from its start.
 		order_shuffle_round();
+	} else if (shuffling()) {
+		pos = next_pos(pos);
 	} else {
 		pos = (pos + 1) % entry_count;
 	}

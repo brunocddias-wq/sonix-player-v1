@@ -161,6 +161,11 @@ static bool remember_worth_saving(const device_state_t *state) {
 			subsonicstream_owns(current_metadata_file)) {
 			return;
 		}
+		// A folder kept out of the mixes stays out of the counts too: what is
+		// played from it is played for somebody else.
+		if (library_path_excluded(current_metadata_file)) {
+			return;
+		}
 		library_record_play(current_metadata_file, current_metadata.title, current_metadata.artist);
 
 		// The same play for the Stats page. Two stores and not one because the
@@ -1259,10 +1264,10 @@ typedef struct {
 } album_random_t;
 
 static bool album_random_cb(const char *name, const char *path, const char *artist, void *user) {
-	(void)path;
 	(void)artist;
 	album_random_t *r = user;
-	if (!name || !name[0] || library_album_same(name, r->current)) {
+	if (!name || !name[0] || library_album_same(name, r->current) ||
+		(path && path[0] && library_path_excluded(path))) {
 		return true;
 	}
 	r->seen++;

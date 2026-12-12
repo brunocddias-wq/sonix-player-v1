@@ -1,5 +1,7 @@
 #include "listeningstats.h"
 
+#include "src/system/library/library.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -68,7 +70,10 @@ void stats_note_playback(const char *file, double position, double duration, uin
 	// either of them was listening and stays where it is, so a scrub in the
 	// middle of a minute does not throw the minute away.
 	double moved = same ? position - pending.last_position : 0;
-	if (moved > STATS_SECONDS_EPSILON && moved < STATS_SECONDS_JUMP) {
+	// Time spent in a folder kept out of the mixes is not the user's listening:
+	// the position is still followed, so nothing is miscounted on the way out.
+	bool counted = !library_path_excluded(file);
+	if (counted && moved > STATS_SECONDS_EPSILON && moved < STATS_SECONDS_JUMP) {
 		pending.carried += moved;
 		while (pending.carried >= 1.0 && pending.seconds < 1000000000L) {
 			pending.seconds++;

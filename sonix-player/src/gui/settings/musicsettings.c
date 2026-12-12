@@ -18,6 +18,7 @@
 #include "src/gui/audio/peqpage.h"
 #include "src/gui/nowplaying/coverflow.h"
 #include "src/gui/settings/artistexceptions.h"
+#include "src/gui/settings/excludedfolders.h"
 #include "src/gui/settings/lastfmsettings.h"
 #include "src/gui/settings/tilelayout.h"
 #include "src/gui/settings/listenbrainzsettings.h"
@@ -2925,6 +2926,8 @@ void musicsettings_init(gui_config_t *cfg) {
 	build_display_page(cfg);
 	musicsettings_section_row(container, "musicsettings_display_options", display_screen, &icon_monitor);
 	musicsettings_section_row(container, "musicsettings_library", library_screen, &icon_list_music);
+	excludedfolders_init(cfg);
+	musicsettings_section_row(container, "excluded_folders_title", excludedfolders_screen, &icon_folder);
 
 	if (addons_enabled("lastfm")) {
 		lastfmsettings_init(cfg);

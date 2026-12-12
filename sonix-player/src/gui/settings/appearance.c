@@ -1392,8 +1392,6 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_font(swipe_up_home_note, &font_ui_22, 0);
 	lv_label_set_text(swipe_up_home_note, tr("appearance_swipe_up_home_note"));
 
-	settingsrow_toggle(container, "appearance_home_books", &main_menu_books_toggle, main_menu_books_cb);
-	if (main_menu_books()) lv_obj_add_state(main_menu_books_toggle, LV_STATE_CHECKED);
 	settingsrow_toggle(container, "appearance_home_browse", &main_menu_browse_toggle, main_menu_browse_cb);
 	if (main_menu_browse()) lv_obj_add_state(main_menu_browse_toggle, LV_STATE_CHECKED);
 

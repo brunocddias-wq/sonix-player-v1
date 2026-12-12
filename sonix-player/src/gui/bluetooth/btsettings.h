@@ -16,4 +16,8 @@ extern lv_obj_t *btsettings_screen;
 
 void btsettings_init(gui_config_t *cfg);
 
+// Opens the Bluetooth receiver (the player as a Bluetooth DAC) with the same
+// checks as the row on this page. Used by the home screen's DAC tile.
+void btsettings_open_receiver(void);
+
 #endif /* BTSETTINGS_H */

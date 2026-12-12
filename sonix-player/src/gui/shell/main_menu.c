@@ -9,6 +9,9 @@
 #include "src/gui/board_profile.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/library/audiobooks.h"
+#include "src/gui/audio/dacpage.h"
+#include "src/gui/bluetooth/btsettings.h"
+#include "src/gui/shell/popover.h"
 #include "src/gui/library/browser.h"
 #include "src/gui/library/foryou.h"
 #include "src/gui/ebook/ebookpage.h"
@@ -80,7 +83,7 @@ static const lv_image_dsc_t *const NORMAL_MENU_ICONS[6] = {
 	&icon_menu_music,
 	&icon_menu_streaming,
 	&icon_menu_wireless,
-	&icon_menu_audiobooks,
+	&icon_menu_dac,
 	&icon_menu_more,
 	&icon_menu_settings,
 };
@@ -89,7 +92,7 @@ static const lv_image_dsc_t *const TOKYO_MENU_ICONS[6] = {
 	&icon_music2,           // Music
 	&icon_radio_player,     // Streaming
 	&icon_wifi_high,        // Wireless
-	&icon_files_audiobook,  // Audiobooks
+	&icon_usbaudioout,      // DAC (USB or Bluetooth)
 	&icon_ellipsis_vertical, // More
 	&icon_music_settings,   // Settings
 };
@@ -154,7 +157,11 @@ int main_menu_icon_scale(void) {
 // Only while the books module is on: with it switched off the shelf was never
 // built, so the slot goes back to Audiobooks rather than opening a blank page.
 // The stored choice is kept, and comes back with the module.
-bool main_menu_books(void) { return addons_enabled("ebook") && config_get_bool("ui", "home_books", false); }
+//
+// The slot now belongs to the DAC (USB and Bluetooth, see open_home_dac), so
+// neither library is on the home screen any more: both live on the More page,
+// and this answers false whatever the stored choice says.
+bool main_menu_books(void) { return false; }
 bool main_menu_browse(void) { return config_get_bool("ui", "home_browse", false); }
 
 static void set_home_books(bool enabled) {
@@ -185,16 +192,27 @@ static void open_home_music(void) {
 	}
 }
 
-static void open_home_library(void) {
-	if (main_menu_books()) {
-		if (!gui_card_available()) {
-			gui_notify_no_card();
-			return;
-		}
-		ebookpage_open();
-	} else {
-		audiobooks_open();
-	}
+// The DAC tile: the two ways the player becomes somebody else's sound card,
+// side by side instead of one under More and the other under Wireless ->
+// Bluetooth. USB is the cable to a computer; Bluetooth is the receiver, a
+// phone sending its music here.
+static void dac_choose_usb(void *user) {
+	(void)user;
+	switch_screen(dacpage_screen);
+}
+
+static void dac_choose_bluetooth(void *user) {
+	(void)user;
+	btsettings_open_receiver();
+}
+
+static void open_home_dac(void) {
+	static const popover_item_t items[] = {
+		{"dac_choose_usb", dac_choose_usb, NULL, false, false},
+		{"dac_choose_bluetooth", dac_choose_bluetooth, NULL, false, false},
+	};
+	lv_obj_t *anchor = menu_grid ? lv_obj_get_child(menu_grid, 3) : NULL;
+	popover_show(anchor ? anchor : lv_screen_active(), items, 2);
 }
 
 // Only this grid opts into hidden captions. Reapply after its geometry changes
@@ -211,7 +229,8 @@ static void main_menu_refresh_tiles(void) {
 	bool browse = main_menu_browse();
 	gridpage_set_tile(menu_grid, 0, browse ? &icon_menu_explorer : &icon_menu_music,
 					 browse ? "music_browse" : "music");
-	gridpage_set_tile(menu_grid, 3, books ? &icon_menu_books : &icon_menu_audiobooks, books ? "books" : "audiobooks");
+	(void)books;
+	gridpage_set_tile(menu_grid, 3, &icon_menu_dac, "dac");
 	bool horizontal = compact && tokyo && !icons_only;
 	for (int i = 0; i < 6; i++) {
 		lv_obj_t *tile = lv_obj_get_child(menu_grid, i);
@@ -234,7 +253,9 @@ static void main_menu_refresh_tiles(void) {
 		const lv_image_dsc_t *source = tokyo ? TOKYO_MENU_ICONS[i] : NORMAL_MENU_ICONS[i];
 		if (i == 0 && browse) source = tokyo ? &icon_folder : &icon_menu_explorer;
 		if (i == 3 && books) source = tokyo ? &icon_files_book : &icon_menu_books;
-		if (icons_only && !(i == 0 && browse) && !(i == 3 && books)) {
+		// Slot 3's pre-rendered art is the Audiobooks drawing; the DAC that
+		// holds the slot now draws its own source, scaled like Browse's.
+		if (icons_only && !(i == 0 && browse) && i != 3) {
 			// Use art pre-rasterized at the final pixel size, not stretched
 			// toolbar glyphs or colored art filtered for a second time.
 			// Matching source/layout sizes also avoids LVGL's fractional image
@@ -543,8 +564,8 @@ void main_menu_init(gui_config_t *cfg) {
 		{"music", &icon_menu_music, NULL, open_home_music},
 		{"streaming", &icon_menu_streaming, &streaming_screen, NULL},
 		{"wireless", &icon_menu_wireless, &wireless_screen, NULL},
-		{"audiobooks", &icon_menu_audiobooks, NULL, open_home_library},
-		// The door to the More page, which holds the DAC and anything else
+		{"dac", &icon_menu_dac, NULL, open_home_dac},
+		// The door to the More page, which holds Audiobooks and anything else
 		// that does not fit. The main menu has exactly six tiles, and one of
 		// them has to be able to keep growing.
 		{"more", &icon_menu_more, &morepage_screen, NULL},

@@ -121,7 +121,7 @@ static void more_list_add_entry(const grid_entry_t *entry) {
 // short V1 screen, where the bottom of a long list otherwise falls below the
 // initial viewport, then everything else in declaration order.
 static void more_list_add_entries(const grid_entry_t *entries, int count) {
-	static const char *const priority_labels[] = {"dac", "file_explorer"};
+	static const char *const priority_labels[] = {"audiobooks", "file_explorer"};
 
 	for (size_t p = 0; p < sizeof(priority_labels) / sizeof(priority_labels[0]); p++) {
 		for (int i = 0; i < count; i++) {
@@ -133,7 +133,7 @@ static void more_list_add_entries(const grid_entry_t *entries, int count) {
 	}
 
 	for (int i = 0; i < count; i++) {
-		if (strcmp(entries[i].label, "dac") == 0 || strcmp(entries[i].label, "file_explorer") == 0) {
+		if (strcmp(entries[i].label, "audiobooks") == 0 || strcmp(entries[i].label, "file_explorer") == 0) {
 			continue;
 		}
 		more_list_add_entry(&entries[i]);
@@ -161,7 +161,9 @@ static int more_grid_columns(int count) { return count > 2 * MORE_GRID_ROWS ? 3 
 // it and swaps the library entry for whichever of the two libraries the home
 // screen is not showing.
 static const grid_entry_t MORE_ENTRIES[] = {
-	{"dac", &icon_menu_dac, &dacpage_screen, NULL},
+	// The DAC moved to the home screen (USB and Bluetooth behind one tile);
+	// Audiobooks, whose home slot it took, opens the list here instead.
+	{"audiobooks", &icon_menu_audiobooks, NULL, audiobooks_open},
 #if GB_CORE
 	// The Game Boy emulator. Present only when the binary was built with
 	// GB=1 (see the Makefile).

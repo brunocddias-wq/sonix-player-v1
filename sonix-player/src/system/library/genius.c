@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "src/system/library/geniusdb.h"
+#include "src/system/library/library.h"
 
 #define GENIUS_MINIMUM 2
 
@@ -313,7 +314,9 @@ static bool genius_next_track(genius_playlist_t *playlist) {
 				continue;
 			}
 			const genius_meta_t *meta = geniusdb_get_meta(playlist->snapshot, id);
-			if (!meta) {
+			// A track in a folder kept out of the mixes is never picked, but it
+			// stays in the graph: what is similar to it still leads elsewhere.
+			if (!meta || library_path_excluded(geniusdb_get_path(playlist->snapshot, id))) {
 				genius_set_bit(playlist->seen, id);
 				continue;
 			}

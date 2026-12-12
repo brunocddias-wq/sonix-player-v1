@@ -2482,6 +2482,8 @@ int main(int argc, char **argv) {
 
 		char db_path[600];
 		snprintf(db_path, sizeof(db_path), "%s/.local/library.db", db_root);
+		// The folders kept out of the mixes and the shuffle (Music settings).
+		library_load_excluded_folders();
 		library_open(db_path);
 		// The listening history's RAM side: nothing to read, just the counters
 		// the progress poll fills. Opened here with the index it is written

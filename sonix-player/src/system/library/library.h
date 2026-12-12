@@ -904,4 +904,17 @@ typedef enum {
 int library_suggest(library_suggest_t kind, int max, char ***paths_out);
 void library_suggest_free(char **paths, int count);
 
+// Folders kept out of the mixes: their tracks stay in search, browsing and every
+// list, but For you, the Smart Mix, library-wide shuffles and the listening
+// statistics leave them alone. `list` is absolute folder paths separated by
+// "|"; a track is excluded when its path lies under one. Thread-safe.
+void library_set_excluded_folders(const char *list);
+bool library_path_excluded(const char *path);
+bool library_has_excluded_folders(void);
+// Kept on disk, one folder a line; load once at boot, save from the settings page
+// (which also applies the list). library_excluded_folders copies the current list.
+void library_load_excluded_folders(void);
+bool library_save_excluded_folders(const char *const *dirs, int count);
+int library_excluded_folders(char (*out)[512], int max);
+
 #endif /* LIBRARY_H */

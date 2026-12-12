@@ -668,6 +668,18 @@ static void receiver_clicked_cb(lv_event_t *e) {
 	open_receiver_mode();
 }
 
+// The same way in, from outside this page: the home screen's DAC tile.
+void btsettings_open_receiver(void) {
+	if (!bluetooth_available()) {
+		gui_notify_popup("bt_bluetooth_not_available");
+		return;
+	}
+	if (bluetooth_busy()) {
+		return;
+	}
+	open_receiver_mode();
+}
+
 static void scan_clicked_cb(lv_event_t *e) {
 	(void)e;
 	if (!radio_ready()) {
