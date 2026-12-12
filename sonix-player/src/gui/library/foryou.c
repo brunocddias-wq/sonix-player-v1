@@ -129,6 +129,9 @@ static void foryou_action(void *user) { foryou_start((library_suggest_t)(intptr_
 
 void foryou_surprise(void) { foryou_start(LIBRARY_SUGGEST_SURPRISE); }
 
+// "Back", first in each menu: closes it, which the popover does before any action.
+static void foryou_back(void *user) { (void)user; }
+
 // Mix viagem: the folders kept out of the mixes, and only those. Asked first
 // whether shuffled (across every one of those folders) or in order.
 static void foryou_trip(void *user) {
@@ -137,11 +140,12 @@ static void foryou_trip(void *user) {
 		gui_notify_popup("foryou_trip_no_folders");
 		return;
 	}
-	popover_item_t items[2] = {
+	popover_item_t items[3] = {
+		{"foryou_back", foryou_back, NULL, false, false},
 		{"foryou_trip_random", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_RANDOM, false, false},
 		{"foryou_trip_order", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_TRIP_ORDER, false, false},
 	};
-	popover_show(lv_screen_active(), items, 2);
+	popover_show(lv_screen_active(), items, 3);
 }
 
 // The tracks skipped three times or more, as a list that plays like any other.
@@ -169,16 +173,17 @@ void foryou_open(lv_obj_t *anchor) {
 		lv_obj_t *active = lv_indev_active() ? lv_indev_get_active_obj() : NULL;
 		anchor = (active && lv_obj_is_visible(active)) ? active : lv_screen_active();
 	}
-	popover_item_t items[7];
+	popover_item_t items[8];
 	int n = 0;
+	items[n++] = (popover_item_t){"foryou_back", foryou_back, NULL, false, false};
 	items[n++] = (popover_item_t){"foryou_surprise", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_SURPRISE, false, false};
 	items[n++] = (popover_item_t){"foryou_mix", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_MIX, false, false};
 	items[n++] = (popover_item_t){"foryou_rediscover", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_REDISCOVER, false, false};
 	items[n++] = (popover_item_t){"foryou_unheard", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_UNHEARD, false, false};
-	items[n++] = (popover_item_t){"foryou_trip", foryou_trip, NULL, false, false};
 	if (geniusui_available()) {
 		items[n++] = (popover_item_t){"foryou_smartmix", foryou_action, (void *)(intptr_t)LIBRARY_SUGGEST_FAVOURITE, false, false};
 	}
+	items[n++] = (popover_item_t){"foryou_trip", foryou_trip, NULL, false, false};
 	items[n++] = (popover_item_t){"foryou_ignored", foryou_ignored, NULL, false, false};
 	popover_show(anchor, items, n);
 }
