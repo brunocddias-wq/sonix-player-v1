@@ -2840,6 +2840,15 @@ static bool radios_held_by_receiver(void) {
 	if (!receiver_session()) {
 		return false;
 	}
+	// A receiver waiting in the background for a phone has no card to stop it
+	// from (the card shows only while something is received), so sending the
+	// user there left Bluetooth impossible to switch off. With nothing being
+	// received there is nothing to interrupt: end the session and let the
+	// switch do what was asked.
+	if (!btreceiver_is_active()) {
+		btreceiversession_end();
+		return false;
+	}
 	gui_notify_popup(btreceiversession_background() ? "btreceiver_stop_from_card" : "btreceiver_radios_held");
 	return true;
 }
