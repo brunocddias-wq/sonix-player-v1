@@ -14,7 +14,9 @@ lv_obj_t *dachub_screen;
 static void open_bluetooth_dac(void) { btsettings_open_receiver(); }
 
 void dachub_init(gui_config_t *cfg) {
-	dachub_screen = lv_obj_create(NULL);
+	if (!dachub_screen) {
+		dachub_screen = lv_obj_create(NULL);
+	}
 	const grid_entry_t entries[] = {
 		{"dac_tile_usb", &icon_menu_dac, &dacpage_screen, NULL},
 		{"dac_tile_bluetooth", &icon_menu_bluetooth, NULL, open_bluetooth_dac},

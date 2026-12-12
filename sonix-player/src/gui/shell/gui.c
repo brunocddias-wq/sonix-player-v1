@@ -742,6 +742,8 @@ void gui_init(gui_config_t *cfg) {
 	dlna_screen = lv_obj_create(NULL);
 	sonixlink_screen = lv_obj_create(NULL);
 	morepage_screen = lv_obj_create(NULL);
+	// Before main_menu_init: the home grid binds its DAC tile to this screen.
+	dachub_screen = lv_obj_create(NULL);
 	filespage_screen = lv_obj_create(NULL);
 	textview_screen = lv_obj_create(NULL);
 	pictureview_screen = lv_obj_create(NULL);
