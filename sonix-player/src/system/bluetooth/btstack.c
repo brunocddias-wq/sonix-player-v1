@@ -1361,6 +1361,29 @@ bool btstack_connect_a2dp_why(const char *address, int timeout_ms, char *err_out
 	return ok;
 }
 
+// Drops only the A2DP link to a sink, leaving the device connected: the way to
+// make bluez set the stream up again from this side.
+bool btstack_disconnect_a2dp(const char *address) {
+	char path[OBJECT_PATH_MAX];
+	if (!device_path(address, path, sizeof(path))) {
+		return false;
+	}
+	pthread_mutex_lock(&lock);
+	dbus_conn_t *c = conn;
+	pthread_mutex_unlock(&lock);
+	if (!c) {
+		return false;
+	}
+	dbus_writer_t *w = dbus_call_begin(c, BLUEZ_SERVICE, path, BLUEZ_DEVICE_IFACE, "DisconnectProfile", "s");
+	dbus_w_string(w, UUID_A2DP_SINK);
+	char err[DBUS_NAME_MAX];
+	bool ok = dbus_call_send(c, CALL_MS, err, sizeof(err));
+	if (!ok) {
+		fprintf(stderr, "btstack: DisconnectProfile(A2DP sink) on %s -> %s\n", address, err[0] ? err : "no reply");
+	}
+	return ok;
+}
+
 bool btstack_connect_a2dp(const char *address, int timeout_ms) {
 	return btstack_connect_a2dp_why(address, timeout_ms, NULL, 0);
 }

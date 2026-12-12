@@ -212,6 +212,7 @@ static unsigned g_sink_rate;
 // costs a GetManagedObjects, and a blocking D-Bus call between two writes to
 // the card is the very stall this is meant to explain.
 static char g_a2dp_streams[192];
+static void stream_stuck_reset(void);
 static uint32_t g_a2dp_streams_at;
 static bool g_a2dp_streams_wanted;
 static char g_codecs[BT_MAX_CODECS][BT_CODEC_MAX];
@@ -3161,6 +3162,7 @@ static void bring_stack_down(bool deliberate) {
 
 	stop_process("bluealsa");
 	g_car_mac[0] = '\0'; // the next daemon is started for whatever is there then
+	stream_stuck_reset();
 	g_car_gone_since = 0;
 
 	// The adapter is powered down while bluetoothd is still there to do it --
@@ -4543,6 +4545,80 @@ static void invite_sinks(void) {
 	}
 }
 
+// A sink that configures the stream itself and then never opens it -- seen on
+// a Toyota head unit: AVDTP Set Configuration from the car, no Open after it.
+// bluez leaves the stream for the remote to open, so bluealsa's Acquire hangs
+// until its D-Bus deadline, and every play after that is refused with
+// NotAuthorized because the hung request still owns the transport. Play then
+// flips straight back to pause and nothing is heard.
+//
+// The way out is for this side to set the stream up: drop the A2DP profile and
+// connect it again, which makes bluez the initiator, and bluez opens what it
+// configures. Done when the transport has sat in "pending" for STREAM_STUCK_MS,
+// at most STREAM_STUCK_TRIES times until the device is seen streaming.
+#define STREAM_STUCK_MS 6000
+#define STREAM_STUCK_TRIES 2
+static char g_stuck_mac[BT_MAC_MAX]; // worker only
+static uint32_t g_stuck_due;		 // worker only: when to look again, 0 for not armed
+static int g_stuck_tries;			 // worker only
+static bool g_stuck_ok;				 // worker only: seen streaming, stop watching
+
+static void stream_stuck_reset(void) {
+	g_stuck_mac[0] = '\0';
+	g_stuck_due = 0;
+	g_stuck_tries = 0;
+	g_stuck_ok = false;
+}
+
+static void stream_stuck_check(const char *mac) {
+	if (strcasecmp(g_stuck_mac, mac) != 0) {
+		stream_stuck_reset();
+		snprintf(g_stuck_mac, sizeof(g_stuck_mac), "%s", mac);
+	}
+	if (g_stuck_ok || g_stuck_tries >= STREAM_STUCK_TRIES) {
+		g_stuck_due = 0;
+		return;
+	}
+	if (btstack_transport_sending(mac, NULL) != 1) {
+		g_stuck_due = 0;
+		return;
+	}
+	uint32_t now = now_ms();
+	if (!g_stuck_due) {
+		g_stuck_due = now + STREAM_STUCK_MS;
+		if (!g_stuck_due) {
+			g_stuck_due = 1;
+		}
+		return;
+	}
+	if ((int32_t)(now - g_stuck_due) < 0) {
+		return;
+	}
+	g_stuck_due = 0;
+	char streams[192];
+	if (!btstack_a2dp_streams(mac, streams, sizeof(streams))) {
+		return;
+	}
+	if (strstr(streams, "=active")) {
+		g_stuck_ok = true;
+		return;
+	}
+	if (!strstr(streams, "=pending")) {
+		return;
+	}
+	g_stuck_tries++;
+	fprintf(stderr,
+			"bluetooth: the A2DP stream on %s has been pending for %d s (%s); the sink never opened it, "
+			"setting it up again from this side (try %d)\n",
+			mac, STREAM_STUCK_MS / 1000, streams, g_stuck_tries);
+	btstack_disconnect_a2dp(mac);
+	usleep(800 * 1000);
+	char err[128];
+	if (!btstack_connect_a2dp_why(mac, 25000, err, sizeof(err))) {
+		fprintf(stderr, "bluetooth: reconnecting A2DP on %s -> %s\n", mac, err[0] ? err : "failed");
+	}
+}
+
 static void *bluetooth_worker(void *arg) {
 	(void)arg;
 	thread_be_background("bluetooth");
@@ -4575,6 +4651,14 @@ static void *bluetooth_worker(void *arg) {
 			// invitation is due within SINK_INVITE_GRACE_MS of the link, and
 			// the poll above is fifteen seconds away, so sleep exactly until
 			// then rather than out the whole period.
+			// A stream being watched for never opening (stream_stuck_check).
+			if (g_stuck_due != 0) {
+				int32_t left = (int32_t)(g_stuck_due - now_ms());
+				uint32_t want = left <= 0 ? 1 : (uint32_t)left + 50;
+				if (wait_ms > want) {
+					wait_ms = want;
+				}
+			}
 			if (sink_invite_due != 0) {
 				int32_t left = (int32_t)(sink_invite_due - now_ms());
 				if (left <= 0) {
@@ -4621,6 +4705,12 @@ static void *bluetooth_worker(void *arg) {
 				g_a2dp_streams_at = now_ms();
 				pthread_mutex_unlock(&lock);
 			}
+		}
+
+		if (have_active) {
+			stream_stuck_check(active_mac);
+		} else {
+			g_stuck_due = 0;
 		}
 
 		if (have_job) {
