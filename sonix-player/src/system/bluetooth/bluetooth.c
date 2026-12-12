@@ -4096,6 +4096,20 @@ static void car_mode_review(void) {
 		g_car_gone_since = 0;
 		return;
 	}
+	// Kept while nothing at all is linked and the car is the last device: the
+	// car watch (car_watch) pages it every minute, and letting the mode go
+	// would restart the daemon twice a minute for nothing. Headphones that
+	// link next end it as before (invite_sinks, car_mode_before_connect).
+	bool anything_linked = false;
+	pthread_mutex_lock(&lock);
+	for (int i = 0; i < g_paired_count && !anything_linked; i++) {
+		anything_linked = g_paired[i].connected;
+	}
+	pthread_mutex_unlock(&lock);
+	if (!anything_linked && strcasecmp(g_car_mac, config_get("wireless", BT_LAST_DEVICE_KEY, "")) == 0) {
+		g_car_gone_since = 0;
+		return;
+	}
 	uint32_t now = now_ms();
 	if (!g_car_gone_since) {
 		g_car_gone_since = now ? now : 1;
@@ -4545,6 +4559,65 @@ static void invite_sinks(void) {
 	}
 }
 
+// Looking for the car. Going back to the last device happens once, when the
+// radio comes up, and a car that is not running then answers "Host is down"
+// and is not asked again -- so a player switched on at home and taken to the
+// car later never joined it by itself. While nothing at all is connected and
+// the last device is a paired car, it is paged once every CAR_WATCH_MS: one
+// Connect, which a car that is off answers within five seconds. Nothing is
+// tried while the receiver is on, a scan is running, anything is linked, or
+// the user has something queued.
+#define CAR_WATCH_MS 60000
+static uint32_t g_car_watch_at; // worker only
+
+static void car_watch(void) {
+	uint32_t now = now_ms();
+	if (g_car_watch_at && (int32_t)(now - g_car_watch_at) < 0) {
+		return;
+	}
+	g_car_watch_at = now + CAR_WATCH_MS;
+	if (!g_car_watch_at) {
+		g_car_watch_at = 1;
+	}
+	if (receiver_profile_wanted() || btreceiver_is_active() || user_job_waiting()) {
+		return;
+	}
+	char mac[BT_MAC_MAX];
+	snprintf(mac, sizeof(mac), "%s", config_get("wireless", BT_LAST_DEVICE_KEY, ""));
+	if (!mac[0]) {
+		return;
+	}
+	char other[BT_MAC_MAX];
+	if (btstack_audio_sink(other, sizeof(other)) || btstack_audio_source(other, sizeof(other))) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	bool busy = g_scanning || !g_enabled;
+	for (int i = 0; i < g_paired_count && !busy; i++) {
+		busy = g_paired[i].connected;
+	}
+	pthread_mutex_unlock(&lock);
+	if (busy) {
+		return;
+	}
+	btstack_device_t devices[BT_MAX_DEVICES];
+	int count = btstack_devices(devices, BT_MAX_DEVICES);
+	bool car = false;
+	for (int i = 0; i < count; i++) {
+		if (strcasecmp(devices[i].address, mac) == 0) {
+			car = devices[i].paired && !devices[i].connected && car_mode_applies(&devices[i]);
+			break;
+		}
+	}
+	if (!car) {
+		return;
+	}
+	fprintf(stderr, "bluetooth: nothing connected; looking for the car %s\n", mac);
+	char why[160] = "";
+	connect_device_ex(mac, false, why, sizeof(why));
+	refresh_devices();
+}
+
 // A sink that configures the stream itself and then never opens it -- seen on
 // a Toyota head unit: AVDTP Set Configuration from the car, no Open after it.
 // bluez leaves the stream for the remote to open, so bluealsa's Acquire hangs
@@ -4782,6 +4855,24 @@ static void *bluetooth_worker(void *arg) {
 					refresh_devices();
 					set_op(BT_OP_NEEDS_RECEIVER, name);
 				} else {
+					if (!source_only && receiver_profile_wanted()) {
+						// The receiver (Bluetooth DAC) left on in the background
+						// keeps bluealsa as a sink only, and then a car or a pair
+						// of headphones can never be connected: bluez answers
+						// "Protocol not available" to every try. Tapping one of
+						// them is asking for the output, so the receiver goes.
+						fprintf(stderr, "bluetooth: %s takes audio from here; closing the receiver to connect it\n",
+								job.mac);
+						btreceiver_stop();
+						pthread_mutex_lock(&lock);
+						g_receiver_profile = false;
+						pthread_mutex_unlock(&lock);
+						btstack_set_discoverable(effective_discoverable());
+						if (!process_running("bluealsa") || !bluealsa_matches_profile(false)) {
+							restart_bluealsa("receiver closed for an output device");
+						}
+						btstack_refresh_audio();
+					}
 					bool ok = connect_device(job.mac, source_only);
 					refresh_devices();
 					set_op(ok ? BT_OP_OK : BT_OP_FAILED, name);
@@ -5000,6 +5091,9 @@ static void *bluetooth_worker(void *arg) {
 			}
 			refresh_devices();
 			invite_sinks();
+			if (!audio_active) {
+				car_watch();
+			}
 		}
 	}
 
