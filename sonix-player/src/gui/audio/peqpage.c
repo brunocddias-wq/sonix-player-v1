@@ -2,12 +2,15 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "src/gui/shell/confirm.h"
 #include "src/gui/board_profile.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/gui.h"
 #include "src/gui/audio/peqsettings.h"
 #include "src/gui/audio/peqautoeq.h"
 #include "src/gui/shell/settingsrow.h"
@@ -896,7 +899,6 @@ static void build_band_page(gui_config_t *cfg) {
 // ---------------------------------------------------------------------------
 
 static lv_obj_t *enable_switch;
-static lv_obj_t *profile_pills[PEQ_PROFILE_COUNT];
 static lv_obj_t *reset_btn;
 static lv_obj_t *autoeq_btn;
 static lv_timer_t *autoeq_timer;
@@ -905,6 +907,8 @@ static lv_obj_t *auto_level_switch;
 static lv_obj_t *headroom_label;
 static lv_obj_t *band_rows[PEQ_BANDS];
 static lv_obj_t *band_values[PEQ_BANDS];
+
+static void refresh_preset_marks(void);
 
 // One-line band summary for the list: where it acts and by how much. Pass
 // filters have no gain, so the shape name replaces it -- printing "0,0 dB"
@@ -1040,6 +1044,7 @@ static void enable_cb(lv_event_t *e) {
 static void preamp_cb(lv_event_t *e) {
 	(void)e;
 	peq_set_preamp(preamp_from_index((int)lv_slider_get_value(preamp_slider)));
+	refresh_preset_marks();
 	refresh_preamp();
 	graph_refresh();
 }
@@ -1062,6 +1067,7 @@ static void band_clicked_cb(lv_event_t *e) {
 static void do_reset(void *user) {
 	(void)user;
 	peq_reset();
+	refresh_preset_marks();
 
 	refresh_preamp();
 	refresh_main_rows();
@@ -1109,26 +1115,149 @@ static void autoeq_timer_cb(lv_timer_t *timer) {
 
 static void screen_loaded_cb(lv_event_t *e);
 
-static void refresh_profiles(void) {
-	for (int i = 0; i < PEQ_PROFILE_COUNT; i++) {
-		// The number is formatted into a translated label, so the language
-		// switch cannot retranslate it from a tag alone.
-		char label[64];
-		snprintf(label, sizeof(label), tr("peq_profile_name"), i + 1);
-		lv_label_set_text(lv_obj_get_child(profile_pills[i], 0), label);
-		settingsrow_pill_active(profile_pills[i], peq_get_profile() == i + 1);
+// ---------------------------------------------------------------------------
+// The preset list: every file in <card>/PEQ by name, right on the page. A tap
+// loads that curve into the chain -- the graph above shows it at once -- and
+// marks it as the one in use. Only one can be in use: loading another replaces
+// the whole chain. The "On" switch decides whether it is heard.
+// ---------------------------------------------------------------------------
+
+static lv_obj_t *active_value; // the name of the preset in use, beside the switch
+static lv_obj_t *preset_box;   // the rows
+
+static void preset_row_free_cb(lv_event_t *e) { free(lv_event_get_user_data(e)); }
+
+// The row's name and check mark painted for whether it is the one in use.
+static void paint_preset_row(lv_obj_t *row, bool active) {
+	lv_obj_t *label = lv_obj_get_child(row, 0);
+	lv_obj_t *mark = lv_obj_get_child(row, 1);
+	if (label) {
+		lv_obj_set_style_text_color(label, active ? theme()->accent : theme()->text_primary, 0);
+	}
+	if (mark) {
+		lv_obj_set_hidden(mark, !active);
+		lv_obj_set_style_image_recolor(mark, theme()->accent, 0);
+	}
+	lv_obj_set_style_border_width(row, active ? 2 : 0, 0);
+	lv_obj_set_style_border_color(row, theme()->accent, 0);
+}
+
+static void refresh_preset_marks(void) {
+	const char *active = peq_active_preset();
+	if (active_value) {
+		lv_label_set_text(active_value, active[0] ? active : tr("peq_preset_custom"));
+	}
+	if (!preset_box) {
+		return;
+	}
+	uint32_t count = lv_obj_get_child_count(preset_box);
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *row = lv_obj_get_child(preset_box, i);
+		const char *name = lv_obj_get_user_data(row);
+		if (name) {
+			paint_preset_row(row, active[0] && strcasecmp(name, active) == 0);
+		}
 	}
 }
 
-static void profile_clicked_cb(lv_event_t *e) {
+static void reload_after_preset(void);
+
+static void preset_row_clicked_cb(lv_event_t *e) {
 	if (switcher_back_drag_active()) {
 		return;
 	}
-	if (peq_select_profile((int)(intptr_t)lv_event_get_user_data(e))) {
-		// A profile owns its enable state too. Refresh everything, including
-		// an open band editor underneath the control centre.
-		screen_loaded_cb(NULL);
+	const char *name = lv_event_get_user_data(e);
+	if (!name) {
+		return;
 	}
+	int ignored = 0;
+	if (!peq_preset_load(name, &ignored)) {
+		gui_notify_popup("cannot_load_the_preset");
+		return;
+	}
+	reload_after_preset();
+	if (ignored > 0) {
+		char message[256];
+		snprintf(message, sizeof(message), tr("peq_preset_loaded_partly"), ignored);
+		gui_notify_popup(message);
+	}
+	// Up to the curve, so the choice is seen as well as heard.
+	if (graph) {
+		lv_obj_scroll_to_view_recursive(graph, LV_ANIM_ON);
+	}
+}
+
+static bool add_preset_row(const char *name, void *user) {
+	(void)user;
+	char *owned = strdup(name);
+	if (!owned) {
+		return true;
+	}
+
+	lv_obj_t *row = lv_btn_create(preset_box);
+	lv_obj_set_size(row, lv_pct(100), bp_pick(40, 64));
+	lv_obj_add_style(row, &theme_style_card, 0);
+	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
+	lv_obj_set_style_radius(row, 12, 0);
+	lv_obj_set_style_shadow_width(row, 0, 0);
+	lv_obj_set_style_pad_hor(row, bp_pick(8, 16), 0);
+	lv_obj_set_style_pad_column(row, 8, 0);
+	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_event_bubble(row, true); // the swipe-back drag can start on a row
+	lv_obj_set_user_data(row, owned);
+	lv_obj_add_event_cb(row, preset_row_clicked_cb, LV_EVENT_CLICKED, owned);
+	lv_obj_add_event_cb(row, preset_row_free_cb, LV_EVENT_DELETE, owned);
+
+	lv_obj_t *label = lv_label_create(row);
+	lv_label_set_text(label, name);
+	lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+	lv_obj_set_flex_grow(label, 1);
+	lv_obj_add_style(label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(label, &font_ui_24, 0);
+
+	lv_obj_t *mark = lv_image_create(row);
+	lv_image_set_src(mark, &icon_check);
+	lv_obj_add_style(mark, &theme_style_icon, 0);
+	lv_obj_set_style_image_recolor_opa(mark, LV_OPA_COVER, 0);
+	lv_obj_set_hidden(mark, true);
+	return true;
+}
+
+// Built again on every visit: presets come and go from the gear page, AutoEq
+// and the card itself.
+static void rebuild_preset_list(void) {
+	if (!preset_box) {
+		return;
+	}
+	lv_obj_clean(preset_box);
+	if (peq_preset_for_each(add_preset_row, NULL) == 0) {
+		lv_obj_t *empty = lv_label_create(preset_box);
+		lv_label_set_text(empty, tr("peq_presets_empty_note"));
+		lv_label_set_long_mode(empty, LV_LABEL_LONG_WRAP);
+		lv_obj_set_width(empty, lv_pct(100));
+		lv_obj_add_style(empty, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(empty, &font_ui_18, 0);
+	}
+	refresh_preset_marks();
+}
+
+static void build_preset_list(lv_obj_t *container) {
+	lv_obj_t *heading = lv_label_create(container);
+	lv_label_set_text(heading, tr("peq_preset_list"));
+	lv_obj_add_style(heading, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(heading, &font_ui_18, 0);
+	lv_obj_set_style_pad_top(heading, 6, 0);
+
+	preset_box = lv_obj_create(container);
+	lv_obj_set_size(preset_box, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_opa(preset_box, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(preset_box, 0, 0);
+	lv_obj_set_style_pad_all(preset_box, 0, 0);
+	lv_obj_set_style_pad_row(preset_box, bp_pick(4, 8), 0);
+	lv_obj_set_flex_flow(preset_box, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_scrollable(preset_box, false);
+	lv_obj_set_event_bubble(preset_box, true);
 }
 
 static void screen_loaded_cb(lv_event_t *e) {
@@ -1145,7 +1274,7 @@ static void screen_loaded_cb(lv_event_t *e) {
 		}
 	}
 
-	refresh_profiles();
+	rebuild_preset_list();
 	apply_enabled(peq_get_enabled());
 	refresh_main_rows();
 	refresh_preamp();
@@ -1161,6 +1290,7 @@ static void screen_loaded_cb(lv_event_t *e) {
 // Called after a preset is loaded: the band rows, the preamp, the graph and,
 // if a band screen is open, that screen too.
 static void reload_after_preset(void) {
+	refresh_preset_marks();
 	refresh_main_rows();
 	refresh_preamp();
 	graph_refresh();
@@ -1169,7 +1299,7 @@ static void reload_after_preset(void) {
 
 static void refresh_theme(void) {
 	graph_paint_theme();
-	refresh_profiles();
+	refresh_preset_marks();
 	if (editing >= 0) {
 		peq_band_t b;
 		peq_get_band(editing, &b);
@@ -1199,21 +1329,15 @@ void peqpage_init(gui_config_t *cfg) {
 	peqsettings_set_reload_cb(reload_after_preset);
 	peqautoeq_set_reload_cb(reload_after_preset);
 
-	lv_obj_t *profile_row;
-	settingsrow_pills(container, "peq_profile", &profile_row);
-	for (int i = 0; i < PEQ_PROFILE_COUNT; i++) {
-		char label[64];
-		snprintf(label, sizeof(label), tr("peq_profile_name"), i + 1);
-		profile_pills[i] = settingsrow_pill_text(profile_row, label, i + 1, profile_clicked_cb);
-	}
-	refresh_profiles();
-
 	settingsrow_toggle(container, "on", &enable_switch, enable_cb);
 	if (peq_get_enabled()) {
 		lv_obj_add_state(enable_switch, LV_STATE_CHECKED);
 	}
 
+	settingsrow_add(container, "peq_active_preset", &active_value, NULL, NULL);
+
 	build_graph(container);
+	build_preset_list(container);
 
 	settingsrow_slider(container, "peq_preamp", PREAMP_STEPS, &preamp_value, &preamp_slider, preamp_cb);
 

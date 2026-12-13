@@ -3146,8 +3146,12 @@ static void peq_profile_clicked_cb(lv_event_t *e) {
 	}
 	int profile = peq_next_profile();
 	toggled();
-	char message[64];
+	char message[64 + PEQ_PRESET_NAME_MAX];
 	snprintf(message, sizeof(message), tr("peq_profile_name"), profile);
+	if (peq_active_preset()[0]) {
+		size_t used = strlen(message);
+		snprintf(message + used, sizeof(message) - used, " · %s", peq_active_preset());
+	}
 	toast_plain(message);
 }
 

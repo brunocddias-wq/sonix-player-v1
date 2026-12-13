@@ -47,7 +47,12 @@ typedef struct {
 	bool enabled;
 	int preamp;
 	peq_band_t bands[PEQ_BANDS];
+	char preset[PEQ_PRESET_NAME_MAX + 1]; // the preset the curve came from, "" once edited
 } peq_profile_t;
+
+// The name of the preset the live curve was loaded from, or "" for a curve
+// the listener built or edited by hand. UI thread only.
+static char peq_active_name[PEQ_PRESET_NAME_MAX + 1];
 
 static int peq_profile = 1;
 static peq_profile_t peq_inactive;
@@ -266,11 +271,13 @@ static void peq_read_profile(const char *section, peq_profile_t *out) {
 		peq_clamp_band(&b);
 		out->bands[i] = b;
 	}
+	snprintf(out->preset, sizeof(out->preset), "%s", config_get(section, "preset", ""));
 }
 
 static void peq_write_profile(const char *section, const peq_profile_t *profile) {
 	config_set_int(section, "enabled", profile->enabled ? 1 : 0);
 	config_set_int(section, "preamp", profile->preamp);
+	config_set(section, "preset", profile->preset);
 	for (int i = 0; i < PEQ_BANDS; i++) {
 		peq_store_band_in(section, i, &profile->bands[i]);
 	}
@@ -279,11 +286,13 @@ static void peq_write_profile(const char *section, const peq_profile_t *profile)
 static peq_profile_t peq_snapshot(void) {
 	peq_profile_t out = {.enabled = peq_enabled != 0, .preamp = peq_preamp_tenths};
 	memcpy(out.bands, peq_bands, sizeof(out.bands));
+	snprintf(out.preset, sizeof(out.preset), "%s", peq_active_name);
 	return out;
 }
 
 // Caller holds peq_snapshot_mutex. No disk access under the lock.
 static void peq_publish(const peq_profile_t *profile) {
+	snprintf(peq_active_name, sizeof(peq_active_name), "%s", profile->preset);
 	peq_enabled = profile->enabled ? 1 : 0;
 	peq_preamp_tenths = profile->preamp;
 	memcpy(peq_bands, profile->bands, sizeof(peq_bands));
@@ -600,6 +609,20 @@ void eq_reset(void) {
 // PEQ: what the UI touches
 // ---------------------------------------------------------------------------
 
+// Remembers which preset the live curve came from, in the active profile's
+// [peq] section. Saved with the next config_save() of the caller.
+static void peq_set_active_name(const char *name) {
+	snprintf(peq_active_name, sizeof(peq_active_name), "%s", name ? name : "");
+	config_set("peq", "preset", peq_active_name);
+}
+
+// A hand edit: the curve is no longer the preset it was loaded from.
+static void peq_mark_edited(void) {
+	if (peq_active_name[0]) {
+		peq_set_active_name("");
+	}
+}
+
 int peq_get_profile(void) { return peq_profile; }
 
 bool peq_select_profile(int profile) {
@@ -660,6 +683,7 @@ void peq_set_band(int index, const peq_band_t *band) {
 	if (!band || index < 0 || index >= PEQ_BANDS) {
 		return;
 	}
+	peq_mark_edited();
 	peq_band_t next = *band;
 	peq_clamp_band(&next);
 	pthread_mutex_lock(&peq_snapshot_mutex);
@@ -671,7 +695,10 @@ void peq_set_band(int index, const peq_band_t *band) {
 
 int peq_get_preamp(void) { return peq_preamp_tenths; }
 
+const char *peq_active_preset(void) { return peq_active_name; }
+
 void peq_set_preamp(int tenths) {
+	peq_mark_edited();
 	int next = clamp_int(tenths, PEQ_PREAMP_MIN_TENTHS, PEQ_PREAMP_MAX_TENTHS);
 	pthread_mutex_lock(&peq_snapshot_mutex);
 	peq_preamp_tenths = next;
@@ -1122,7 +1149,13 @@ bool peq_preset_save(const char *name) {
 
 	char path[700];
 	snprintf(path, sizeof(path), "%s/%s.txt", peq_preset_dir, name);
-	return peq_write_apo(path, peq_bands, peq_preamp_tenths);
+	if (!peq_write_apo(path, peq_bands, peq_preamp_tenths)) {
+		return false;
+	}
+	// The live curve is now exactly that file.
+	peq_set_active_name(name);
+	config_save();
+	return true;
 }
 
 bool peq_preset_load(const char *name, int *ignored) {
@@ -1158,6 +1191,7 @@ bool peq_preset_load(const char *name, int *ignored) {
 		peq_store_band(i);
 	}
 	config_set_int("peq", "preamp", saved_preamp);
+	peq_set_active_name(name);
 	config_save();
 
 	if (ignored) {
@@ -1172,7 +1206,14 @@ bool peq_preset_delete(const char *name) {
 	}
 	char path[700];
 	snprintf(path, sizeof(path), "%s/%s.txt", peq_preset_dir, name);
-	return remove(path) == 0;
+	if (remove(path) != 0) {
+		return false;
+	}
+	if (strcasecmp(peq_active_name, name) == 0) {
+		peq_set_active_name("");
+		config_save();
+	}
+	return true;
 }
 
 static int compare_names(const void *a, const void *b) {
@@ -1224,6 +1265,7 @@ void peq_reset_band(int index) {
 	if (index < 0 || index >= PEQ_BANDS) {
 		return;
 	}
+	peq_mark_edited();
 	peq_band_t next = peq_default_band(index);
 	pthread_mutex_lock(&peq_snapshot_mutex);
 	peq_bands[index] = next;

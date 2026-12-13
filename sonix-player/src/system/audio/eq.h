@@ -80,6 +80,9 @@ extern const int eq_band_freq[EQ_BANDS];
 #define PEQ_BANDS 10
 #define PEQ_PROFILE_COUNT 2
 
+// Longest preset name kept as the active one.
+#define PEQ_PRESET_NAME_MAX 100
+
 #define PEQ_FREQ_MIN 20
 #define PEQ_FREQ_MAX 20000
 
@@ -159,6 +162,10 @@ bool peq_preset_load(const char *name, int *ignored);
 bool peq_preset_delete(const char *name);
 typedef bool (*peq_preset_name_cb_t)(const char *name, void *user);
 int peq_preset_for_each(peq_preset_name_cb_t cb, void *user);
+
+// The preset the live curve was loaded from (or last saved as), "" when the
+// curve was built or edited by hand. Each profile keeps its own.
+const char *peq_active_preset(void);
 
 // Magnitude response of the whole parametric chain at one frequency, in tenths
 // of a dB, pre-gain included. For the page's graph: the same coefficient
