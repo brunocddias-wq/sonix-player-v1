@@ -14,6 +14,7 @@
 
 #include "src/system/core/config.h"
 #include "src/system/addons/addons.h"
+#include "src/system/core/respath.h"
 
 // The classic ISO octave centres every 10-band graphic EQ uses (and the ten
 // bands the stock player's geq carries).
@@ -1009,6 +1010,98 @@ static void peq_migrate_legacy(void) {
 	closedir(dir);
 }
 
+// Presets that ship with the firmware, in <resource>/peq, are copied into
+// <card>/PEQ so they show up in the list beside the user's own. Each one is
+// copied once: its name goes into <card>/PEQ/.bundled, so a preset the user
+// deleted or edited stays that way, and a later firmware that ships a new one
+// still adds it.
+#define PEQ_BUNDLED_DIR SONIX_RESOURCE_DIR "/peq"
+#define PEQ_BUNDLED_LIST ".bundled"
+
+static bool peq_bundled_listed(FILE *list, const char *name) {
+	if (!list) {
+		return false;
+	}
+	rewind(list);
+	char line[300];
+	while (fgets(line, sizeof(line), list)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (strcmp(line, name) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool peq_copy_file(const char *from, const char *to) {
+	FILE *in = fopen(from, "rb");
+	if (!in) {
+		return false;
+	}
+	FILE *out = fopen(to, "wb");
+	if (!out) {
+		fclose(in);
+		return false;
+	}
+	char buf[4096];
+	size_t n;
+	bool ok = true;
+	while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		if (fwrite(buf, 1, n, out) != n) {
+			ok = false;
+			break;
+		}
+	}
+	fclose(in);
+	if (fclose(out) != 0) {
+		ok = false;
+	}
+	if (!ok) {
+		remove(to);
+	}
+	return ok;
+}
+
+static void peq_install_bundled(void) {
+	DIR *dir = opendir(PEQ_BUNDLED_DIR);
+	if (!dir) {
+		return;
+	}
+	mkdir(peq_preset_dir, 0777);
+
+	char list_path[720];
+	snprintf(list_path, sizeof(list_path), "%s/%s", peq_preset_dir, PEQ_BUNDLED_LIST);
+	FILE *list = fopen(list_path, "a+");
+
+	struct dirent *de;
+	while ((de = readdir(dir)) != NULL) {
+		size_t len = strlen(de->d_name);
+		if (len < 5 || de->d_name[0] == '.' || strcasecmp(de->d_name + len - 4, ".txt") != 0) {
+			continue;
+		}
+		if (peq_bundled_listed(list, de->d_name)) {
+			continue;
+		}
+		char from[700], to[1000];
+		snprintf(from, sizeof(from), "%s/%s", PEQ_BUNDLED_DIR, de->d_name);
+		snprintf(to, sizeof(to), "%s/%s", peq_preset_dir, de->d_name);
+		// A preset of the user's under the same name is never overwritten.
+		if (access(to, F_OK) != 0 && !peq_copy_file(from, to)) {
+			fprintf(stderr, "peq: cannot install bundled preset '%s'\n", de->d_name);
+			continue;
+		}
+		if (list) {
+			fseek(list, 0, SEEK_END);
+			fprintf(list, "%s\n", de->d_name);
+			fflush(list);
+		}
+	}
+	if (list) {
+		fclose(list);
+	}
+	closedir(dir);
+}
+
 void peq_presets_set_dir(const char *sd_root) {
 	if (!sd_root || !sd_root[0]) {
 		peq_preset_dir[0] = '\0';
@@ -1018,6 +1111,7 @@ void peq_presets_set_dir(const char *sd_root) {
 	snprintf(peq_preset_dir, sizeof(peq_preset_dir), "%s/PEQ", sd_root);
 	snprintf(peq_legacy_dir, sizeof(peq_legacy_dir), "%s/.local/peq", sd_root);
 	peq_migrate_legacy();
+	peq_install_bundled();
 }
 
 bool peq_preset_save(const char *name) {
