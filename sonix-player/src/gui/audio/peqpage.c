@@ -904,6 +904,7 @@ static lv_obj_t *autoeq_btn;
 static lv_timer_t *autoeq_timer;
 static lv_obj_t *preamp_slider, *preamp_value;
 static lv_obj_t *auto_level_switch;
+static lv_obj_t *off_on_boot_switch;
 static lv_obj_t *headroom_label;
 static lv_obj_t *band_rows[PEQ_BANDS];
 static lv_obj_t *band_values[PEQ_BANDS];
@@ -1039,6 +1040,11 @@ static void enable_cb(lv_event_t *e) {
 	apply_enabled(on);
 	refresh_preamp();
 	graph_refresh();
+}
+
+static void off_on_boot_cb(lv_event_t *e) {
+	(void)e;
+	peq_set_off_on_boot(lv_obj_has_state(off_on_boot_switch, LV_STATE_CHECKED));
 }
 
 static void preamp_cb(lv_event_t *e) {
@@ -1332,6 +1338,12 @@ void peqpage_init(gui_config_t *cfg) {
 	settingsrow_toggle(container, "on", &enable_switch, enable_cb);
 	if (peq_get_enabled()) {
 		lv_obj_add_state(enable_switch, LV_STATE_CHECKED);
+	}
+
+	// Independent of "On": decides only how PEQ starts after a restart.
+	settingsrow_toggle(container, "peq_off_on_boot", &off_on_boot_switch, off_on_boot_cb);
+	if (peq_get_off_on_boot()) {
+		lv_obj_add_state(off_on_boot_switch, LV_STATE_CHECKED);
 	}
 
 	settingsrow_add(container, "peq_active_preset", &active_value, NULL, NULL);

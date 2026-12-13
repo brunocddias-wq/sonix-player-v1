@@ -368,6 +368,14 @@ void eq_init(void) {
 	if (!addons_enabled("peq")) {
 		peq_enabled = 0;
 	}
+	// "Off after restart": start with PEQ off but leave every band, preamp and
+	// preset name exactly as saved. Both profiles start off, so the quick panel
+	// cannot bring a curve back by switching slots.
+	if (peq_get_off_on_boot()) {
+		peq_enabled = 0;
+		peq_inactive.enabled = false;
+		config_set_int("peq", "enabled", 0);
+	}
 
 	settings_version++;
 }
@@ -665,6 +673,14 @@ void peq_set_enabled(bool enabled) {
 }
 
 bool peq_get_enabled(void) { return peq_enabled != 0; }
+
+// Kept apart from the profiles: it is a device preference, not part of a curve.
+void peq_set_off_on_boot(bool on) {
+	config_set_bool("peq", "off_on_boot", on);
+	config_save();
+}
+
+bool peq_get_off_on_boot(void) { return config_get_bool("peq", "off_on_boot", false); }
 
 void peq_get_band(int index, peq_band_t *out) {
 	if (!out) {

@@ -130,6 +130,9 @@ int peq_next_profile(void);           // cycles 1 -> 2 -> 1, returns the selecte
 
 void peq_set_enabled(bool enabled); // saved to the selected profile
 bool peq_get_enabled(void);
+// Start with PEQ off after every restart; the curve itself is untouched.
+void peq_set_off_on_boot(bool on);
+bool peq_get_off_on_boot(void);
 
 void peq_get_band(int index, peq_band_t *out);
 void peq_set_band(int index, const peq_band_t *band); // clamped, saved to config
