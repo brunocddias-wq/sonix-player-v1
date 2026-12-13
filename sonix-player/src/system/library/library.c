@@ -8873,3 +8873,93 @@ void library_suggest_free(char **paths, int count) {
 	}
 	free(paths);
 }
+
+// ---------------------------------------------------------------------------
+// Mix viagem by folder: the same tracks as the TRIP kinds, held to the chosen
+// folders among those kept out of the mixes.
+// ---------------------------------------------------------------------------
+
+// Which of `dirs` holds `path`, -1 for none. Longest match wins, so a chosen
+// subfolder is told apart from its parent.
+static int trip_folder_of(const char *path, const char *const *dirs, int ndirs) {
+	int best = -1;
+	size_t best_len = 0;
+	for (int i = 0; i < ndirs; i++) {
+		size_t len = strlen(dirs[i]);
+		while (len > 1 && dirs[i][len - 1] == '/') {
+			len--;
+		}
+		if (len > best_len && strncmp(path, dirs[i], len) == 0 && (path[len] == '/' || path[len] == '\0')) {
+			best = i;
+			best_len = len;
+		}
+	}
+	return best;
+}
+
+int library_trip_suggest(bool shuffled, const char *const *dirs, int ndirs, char ***paths_out) {
+	if (!paths_out) {
+		return 0;
+	}
+	*paths_out = NULL;
+	if (!dirs || ndirs <= 0) {
+		return 0;
+	}
+	char **paths = calloc(LIBRARY_TRIP_MAX, sizeof(char *));
+	if (!paths) {
+		return 0;
+	}
+	int count = 0;
+	static bool seeded;
+	if (!seeded) {
+		srand((unsigned)time(NULL) ^ (unsigned)getpid());
+		seeded = true;
+	}
+
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = shuffled ? "SELECT path FROM MEDIA_TABLE WHERE excluded(path) ORDER BY RANDOM()"
+							   : "SELECT path FROM MEDIA_TABLE WHERE excluded(path) ORDER BY path COLLATE NOCASE";
+	if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+		while (count < LIBRARY_TRIP_MAX && sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *p = (const char *)sqlite3_column_text(stmt, 0);
+			if (!p || !p[0] || trip_folder_of(p, dirs, ndirs) < 0) {
+				continue;
+			}
+			char *copy = strdup(p);
+			if (copy) {
+				paths[count++] = copy;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+
+	if (count == 0) {
+		free(paths);
+		return 0;
+	}
+	*paths_out = paths;
+	return count;
+}
+
+void library_trip_counts(const char *const *dirs, int ndirs, int *counts) {
+	if (!dirs || !counts || ndirs <= 0) {
+		return;
+	}
+	memset(counts, 0, sizeof(int) * (size_t)ndirs);
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT path FROM MEDIA_TABLE WHERE excluded(path)", -1, &stmt, NULL) ==
+				  SQLITE_OK) {
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *p = (const char *)sqlite3_column_text(stmt, 0);
+			int i = p ? trip_folder_of(p, dirs, ndirs) : -1;
+			if (i >= 0) {
+				counts[i]++;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+}

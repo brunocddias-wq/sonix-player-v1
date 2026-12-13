@@ -909,6 +909,13 @@ typedef enum {
 int library_suggest(library_suggest_t kind, int max, char ***paths_out);
 void library_suggest_free(char **paths, int count);
 
+// Mix viagem held to some of the folders kept out of the mixes: their tracks,
+// shuffled or in path order, up to LIBRARY_TRIP_MAX (free with
+// library_suggest_free). library_trip_counts fills counts[i] with how many
+// tracks lie under dirs[i]. Both block on the database: off the GUI thread.
+int library_trip_suggest(bool shuffled, const char *const *dirs, int ndirs, char ***paths_out);
+void library_trip_counts(const char *const *dirs, int ndirs, int *counts);
+
 // Folders kept out of the mixes: their tracks stay in search, browsing and every
 // list, but For you, the Smart Mix, library-wide shuffles and the listening
 // statistics leave them alone. `list` is absolute folder paths separated by
