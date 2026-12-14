@@ -491,17 +491,22 @@ static void trip_build_rows(void) {
 		lv_obj_set_width(name, lv_pct(80));
 		lv_obj_add_style(name, &theme_style_text, 0);
 		lv_obj_set_style_text_font(name, &font_ui_24, 0);
-		lv_obj_align(name, LV_ALIGN_TOP_LEFT, 0, bp_pick(2, 6));
+		// One line, centred: the track count under it did not fit the V1's row
+		// and was drawn over the name, so it is no longer shown.
+		lv_obj_align(name, LV_ALIGN_LEFT_MID, 0, 0);
 
 		lv_obj_t *count = lv_label_create(row); // child 1
 		lv_obj_add_style(count, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(count, &font_ui_18, 0);
 		lv_obj_align(count, LV_ALIGN_BOTTOM_LEFT, 0, bp_pick(-2, -6));
+		lv_obj_set_hidden(count, true);
 		trip_counts_lbl[i] = count;
 
 		lv_obj_t *mark = lv_image_create(row); // child 2
 		lv_obj_add_style(mark, &theme_style_icon, 0);
 		lv_obj_set_style_image_recolor_opa(mark, LV_OPA_COVER, 0);
+		// Smaller than the icon's own size, so the circle sits inside the row.
+		lv_image_set_scale(mark, bp_pick(150, 256));
 		lv_obj_align(mark, LV_ALIGN_RIGHT_MID, 0, 0);
 
 		trip_rows[i] = row;
