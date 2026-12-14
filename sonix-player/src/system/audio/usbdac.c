@@ -11,6 +11,7 @@
 #include "src/system/device/system.h"
 #include "src/system/device/usb.h"
 
+#include <alsa/asoundlib.h>
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -544,6 +545,49 @@ bool usbdac_charging_enabled(void) {
 // The audio thread
 // ---------------------------------------------------------------------------
 
+// Diagnostic only, changes nothing. The stock player feeds a microphone to the
+// computer in DAC mode: it opens ALSA capture on "hw:0,0" (S16_LE) and writes
+// it to /dev/uac_sa. Before copying that, the log has to say what this V1
+// actually has: whether the gadget function can record, which PCMs exist, and
+// whether hw:0,0 opens for capture at all.
+static void log_file_lines(const char *path) {
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		fprintf(stderr, "usbdac: mic probe: %s: %s\n", path, strerror(errno));
+		return;
+	}
+	char line[256];
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		fprintf(stderr, "usbdac: mic probe: %s | %s\n", path, line);
+	}
+	fclose(f);
+}
+
+static void mic_probe(void) {
+	int cap = -1;
+	int rc = node_fd >= 0 ? ioctl(node_fd, UAC_IOCTL_CAPTURE, &cap) : -1;
+	fprintf(stderr, "usbdac: mic probe: ioctl capture rc=%d cap=%d\n", rc, cap);
+	log_file_lines("/proc/asound/cards");
+	log_file_lines("/proc/asound/pcm");
+	DIR *dir = opendir("/sys/class/sound");
+	if (dir) {
+		struct dirent *de;
+		while ((de = readdir(dir)) != NULL) {
+			if (de->d_name[0] != '.') {
+				fprintf(stderr, "usbdac: mic probe: /sys/class/sound/%s\n", de->d_name);
+			}
+		}
+		closedir(dir);
+	}
+	snd_pcm_t *pcm = NULL;
+	int err = snd_pcm_open(&pcm, "hw:0,0", SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
+	fprintf(stderr, "usbdac: mic probe: capture open hw:0,0 -> %s\n", err < 0 ? snd_strerror(err) : "ok");
+	if (pcm) {
+		snd_pcm_close(pcm);
+	}
+}
+
 static bool wait_for_node(void) {
 	for (int i = 0; i < NODE_WAIT_TRIES && running; i++) {
 		if (access(UAC_NODE, F_OK) == 0) {
@@ -834,6 +878,8 @@ static void *start_main(void *arg) {
 		usb_set_dac_mode(false);
 		goto failed;
 	}
+
+	mic_probe();
 
 	if (pthread_create(&audio_thread, NULL, audio_main, NULL) != 0) {
 		set_error(tr("usbdac_thread_failed"));
