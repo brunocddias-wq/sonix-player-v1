@@ -1,7 +1,7 @@
 {
     "device-name": "TempoTec V1",
     "dac-info": "Dual Cirrus Logic CS43131",
-    "OS_version": "1.9.10",
+    "OS_version": "1.10.1",
     "build_version": "",
     "base_build_version": "",
     "ota-repo": "brunocddias-wq/sonix-player-v1"
