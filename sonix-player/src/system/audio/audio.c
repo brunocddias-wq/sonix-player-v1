@@ -175,6 +175,9 @@ typedef struct {
 // a second acquisition there would be a deadlock rather than a bug report.
 #define AUDIO_DEFAULT_PCM "default"
 static char output_pcm[160] = AUDIO_DEFAULT_PCM;
+static volatile bool external_wired_only; // see audio_external_set_wired_only()
+
+void audio_external_set_wired_only(bool on) { external_wired_only = on; }
 
 // ---------------------------------------------------------------------------
 // 32-bit samples on the built-in card
@@ -1612,6 +1615,15 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 	if (bluetooth && !bluetooth_audio_active()) {
 		fprintf(stderr, "audio: '%s' has no sink any more; the jack takes it back\n", device);
 		audio_set_output_device(NULL);
+		snprintf(device, sizeof(device), "%s", AUDIO_DEFAULT_PCM);
+		bluetooth = false;
+	}
+
+	// USB DAC mode: the computer's audio goes to the jacks, never to a paired
+	// headset. The global output is left alone so the headset is still the
+	// output once DAC mode ends.
+	if (bluetooth && external_wired_only) {
+		fprintf(stderr, "audio: external source is wired-only; '%s' skipped for the jack\n", device);
 		snprintf(device, sizeof(device), "%s", AUDIO_DEFAULT_PCM);
 		bluetooth = false;
 	}

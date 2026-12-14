@@ -585,6 +585,9 @@ static bool open_output_pcm(int sample_rate, int bits, bool dsd, bool low_latenc
 							int *active_buffer_ms, bool *low_latency_fallback) {
 	int active_ms = requested_buffer_ms;
 	bool fallback = false;
+	// The computer's sound goes to the wired headphones, as on the stock
+	// firmware, even with a Bluetooth headset connected.
+	audio_external_set_wired_only(true);
 	bool opened = audio_external_begin_latency(sample_rate, 2, dsd ? 32 : bits, active_ms);
 	if (!opened && low_latency && requested_buffer_ms < OUTPUT_MS_DEFAULT) {
 		// Some kernel/codec combinations cannot run with the smaller buffer.
@@ -776,6 +779,7 @@ static void *audio_main(void *arg) {
 	if (output_open) {
 		audio_external_end();
 	}
+	audio_external_set_wired_only(false);
 	free(buffer);
 
 	pthread_mutex_lock(&lock);

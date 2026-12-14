@@ -288,6 +288,12 @@ void audio_external_end_owned(const void *owner);
 int audio_external_write(const void *frames, int count);
 void audio_external_end(void);
 
+// While on, an external source opened from now on plays on the built-in DAC
+// (the jacks) even when a Bluetooth sink is the current output. USB DAC mode
+// uses it: the computer's sound belongs in the wired headphones, as on the
+// stock firmware, not in whatever headset happens to be paired.
+void audio_external_set_wired_only(bool on);
+
 typedef void (*audio_pcm_tap_cb_t)(const void *buf, int frames, int sample_rate, int channels, int bits);
 void audio_set_pcm_tap_cb(audio_pcm_tap_cb_t cb);
 
