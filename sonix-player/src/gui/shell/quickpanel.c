@@ -1422,6 +1422,11 @@ static bool edge_on_page(lv_obj_t *obj) {
 		return true; // nothing under the finger: a page's own background
 	}
 	for (lv_obj_t *o = obj; o; o = lv_obj_get_parent(o)) {
+		// The player is a sheet on the top layer (gui.c), but to the user it is
+		// a page like any other: the pull from the bottom edge works over it.
+		if (player_screen && o == player_screen) {
+			return true;
+		}
 		if (o == lv_layer_top()) {
 			return false;
 		}
