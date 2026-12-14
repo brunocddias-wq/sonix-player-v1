@@ -1,5 +1,6 @@
 #include "devoptions.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -99,13 +100,27 @@ static void show_path(lv_obj_t *toggle, lv_obj_t *name_label, lv_obj_t *path_lab
 	}
 
 	if (path_label && name_label) {
+		// The card's own height, kept on the path label when it was made: the
+		// row grows to fit name + path and goes back to it when the log is off.
+		lv_obj_t *card = lv_obj_get_parent(name_label);
+		int32_t row_h = (int32_t)(intptr_t)lv_obj_get_user_data(path_label);
 		if (on) {
 			lv_label_set_text(path_label, path);
 			lv_obj_set_hidden(path_label, false);
 			lv_obj_align(name_label, LV_ALIGN_TOP_LEFT, 0, 0);
+			// A name that wraps to two lines used to have the path drawn over
+			// its second line. The path goes under the name instead, however
+			// many lines the name takes in this language, and the card grows.
+			lv_obj_set_style_min_height(card, row_h, 0);
+			lv_obj_set_height(card, LV_SIZE_CONTENT);
+			lv_obj_update_layout(card);
+			lv_obj_align(path_label, LV_ALIGN_TOP_LEFT, 0, lv_obj_get_height(name_label) + 2);
 		} else {
 			lv_obj_set_hidden(path_label, true);
 			lv_obj_align(name_label, LV_ALIGN_LEFT_MID, 0, 0);
+			if (row_h > 0) {
+				lv_obj_set_height(card, row_h);
+			}
 		}
 	}
 }
@@ -128,7 +143,8 @@ static lv_obj_t *add_path_label(lv_obj_t *card) {
 	lv_obj_set_width(label, lv_pct(72));
 	lv_obj_add_style(label, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(label, &font_ui_18, 0);
-	lv_obj_align(label, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+	lv_obj_align(label, LV_ALIGN_TOP_LEFT, 0, 0);
+	lv_obj_set_user_data(label, (void *)(intptr_t)lv_obj_get_style_height(card, LV_PART_MAIN));
 	return label;
 }
 
