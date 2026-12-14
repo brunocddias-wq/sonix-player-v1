@@ -16,7 +16,7 @@
 #include "src/system/device/system.h"
 #include "src/system/library/library.h"
 
-#define CANDIDATE_MAX 96
+#define CANDIDATE_MAX 256
 
 typedef struct {
 	char path[512];
@@ -34,18 +34,6 @@ static int candidate_count;
 static bool is_dir(const char *path) {
 	struct stat st;
 	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-// The folder a library usually lives in, whose own folders are offered too:
-// "Músicas/Grazi" as well as "Músicas".
-static bool is_music_folder(const char *name) {
-	static const char *const NAMES[] = {"music", "musics", "musicas", "músicas", "musica", "música", "musik", "musique"};
-	for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
-		if (strcasecmp(name, NAMES[i]) == 0) {
-			return true;
-		}
-	}
-	return false;
 }
 
 static bool candidate_known(const char *path) {
@@ -88,7 +76,10 @@ static void scan_dir(const char *dir, const char *label_prefix, bool descend) {
 		char label[200];
 		snprintf(label, sizeof(label), "%s%s", label_prefix, e->d_name);
 		candidate_push(path, label);
-		if (descend && is_music_folder(e->d_name)) {
+		// Every top folder's own folders are offered too ("Músicas/Grazi"), not
+		// only a folder named like Music: one made on the player under any of
+		// them has to turn up here.
+		if (descend) {
 			char prefix[200];
 			snprintf(prefix, sizeof(prefix), "%s / ", e->d_name);
 			scan_dir(path, prefix, false);
