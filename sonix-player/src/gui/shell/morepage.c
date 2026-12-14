@@ -5,6 +5,12 @@
 #include "lvgl/lvgl.h"
 
 #include "src/gui/audio/dacpage.h"
+#include "src/gui/bluetooth/btsettings.h"
+#include "src/gui/wireless/airplay.h"
+#include "src/gui/wireless/dlna.h"
+#include "src/gui/wireless/sonixlink.h"
+#include "src/gui/wireless/wifisettings.h"
+#include "src/gui/wireless/wifitransfer.h"
 #include "src/gui/board_profile.h"
 #include "src/gui/calculator/calculator.h"
 #include "src/gui/ebook/ebookpage.h"
@@ -54,6 +60,24 @@ static bool more_tokyo_icon(const char *label, const lv_image_dsc_t **icon, them
 	if (strcmp(label, "dac") == 0) {
 		*icon = &icon_usbaudioout;
 		*tone = THEME_SEMANTIC_CYAN;
+	} else if (strcmp(label, "wi_fi") == 0) {
+		*icon = &icon_wifi;
+		*tone = THEME_SEMANTIC_BLUE;
+	} else if (strcmp(label, "bluetooth") == 0) {
+		*icon = &icon_bluetooth;
+		*tone = THEME_SEMANTIC_PURPLE;
+	} else if (strcmp(label, "airplay") == 0) {
+		*icon = &icon_airplay_quick;
+		*tone = THEME_SEMANTIC_CYAN;
+	} else if (strcmp(label, "transfer") == 0) {
+		*icon = &icon_wifi_transfer_quick;
+		*tone = THEME_SEMANTIC_GREEN;
+	} else if (strcmp(label, "sonixlink") == 0) {
+		*icon = &icon_sonixlink_quick;
+		*tone = THEME_SEMANTIC_AMBER;
+	} else if (strcmp(label, "dlna") == 0) {
+		*icon = &icon_dlna_quick;
+		*tone = THEME_SEMANTIC_BLUE;
 	} else if (strcmp(label, "gearboy") == 0) {
 		*icon = &icon_files_game;
 		*tone = THEME_SEMANTIC_GREEN;
@@ -161,9 +185,14 @@ static int more_grid_columns(int count) { return count > 2 * MORE_GRID_ROWS ? 3 
 // it and swaps the library entry for whichever of the two libraries the home
 // screen is not showing.
 static const grid_entry_t MORE_ENTRIES[] = {
-	// The DAC moved to the home screen (USB and Bluetooth behind one tile);
-	// Audiobooks, whose home slot it took, opens the list here instead.
-	{"audiobooks", &icon_menu_audiobooks, NULL, audiobooks_open},
+	// What the Wireless tile used to open, straight on this page: the tile is
+	// gone from the home screen and Audiobooks has its slot.
+	{"wi_fi", &icon_menu_wifi_settings, &wifisettings_screen, NULL},
+	{"bluetooth", &icon_menu_bluetooth, &btsettings_screen, NULL},
+	{"airplay", &icon_menu_airplay, &airplay_screen, NULL},
+	{"transfer", &icon_menu_wifi_transfer, &wifitransfer_screen, NULL},
+	{"sonixlink", &icon_menu_sonixlink, &sonixlink_screen, NULL},
+	{"dlna", &icon_menu_dlna, &dlna_screen, NULL},
 #if GB_CORE
 	// The Game Boy emulator. Present only when the binary was built with
 	// GB=1 (see the Makefile).

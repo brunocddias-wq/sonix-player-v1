@@ -1258,7 +1258,9 @@ static void open_stored(list_mode_t mode, const char *title) {
 	switch_screen(radiolist_screen);
 }
 
-static void hub_flylo(void) { open_stored(LIST_FLYLO, "radio_flylo_favs"); }
+// The tile that held Flylo's picks now opens the favourites: the stations
+// starred anywhere in the radio, seeded once with Belo Horizonte's.
+static void hub_flylo(void) { open_stored(LIST_FAVOURITES, "radio_favorite_stations"); }
 
 static void favourites_cb(lv_event_t *e) {
 	(void)e;
@@ -1529,7 +1531,7 @@ void radiopage_init(gui_config_t *cfg) {
 		{"genre", &icon_menu_radio_genre, NULL, hub_genre},
 		// Flylo's curated chill-hop picks -- a short, hand-picked list that
 		// lives on the page rather than in a file or a database.
-		{"radio_flylo_favs", &icon_menu_radio_flylo, NULL, hub_flylo},
+		{"radio_favorite_stations", &icon_menu_radio_flylo, NULL, hub_flylo},
 	};
 	hub_grid = gridpage_build(radiopage_screen, cfg, home_entries, RADIO_HOME_TILES, 2, 2, true);
 	// The captions are longer than one line in several languages ("Sprog",

@@ -83,7 +83,7 @@ static void mini_player_clear_edge(void) {
 static const lv_image_dsc_t *const NORMAL_MENU_ICONS[6] = {
 	&icon_menu_music,
 	&icon_menu_streaming,
-	&icon_menu_wireless,
+	&icon_menu_audiobooks,
 	&icon_menu_dac,
 	&icon_menu_more,
 	&icon_menu_settings,
@@ -92,7 +92,7 @@ static const lv_image_dsc_t *const NORMAL_MENU_ICONS[6] = {
 static const lv_image_dsc_t *const TOKYO_MENU_ICONS[6] = {
 	&icon_music2,           // Music
 	&icon_radio_player,     // Streaming
-	&icon_wifi_high,        // Wireless
+	&icon_files_audiobook,  // Audiobooks
 	&icon_usbaudioout,      // DAC (USB or Bluetooth)
 	&icon_ellipsis_vertical, // More
 	&icon_music_settings,   // Settings
@@ -245,7 +245,8 @@ static void main_menu_refresh_tiles(void) {
 			// Matching source/layout sizes also avoids LVGL's fractional image
 			// transform and its extra edge interpolation. Other menus and the
 			// labeled layout continue to use their original sources and sizes.
-			const lv_image_dsc_t *native = main_menu_icon_native(i, tokyo, icon_size);
+			// Slot 2 shows Audiobooks now, whose pre-rendered art is slot 3's.
+			const lv_image_dsc_t *native = main_menu_icon_native(i == 2 ? 3 : i, tokyo, icon_size);
 			if (native) {
 				source = native;
 			}
@@ -547,7 +548,9 @@ void main_menu_init(gui_config_t *cfg) {
 	const grid_entry_t entries[] = {
 		{"music", &icon_menu_music, NULL, open_home_music},
 		{"streaming", &icon_menu_streaming, &streaming_screen, NULL},
-		{"wireless", &icon_menu_wireless, &wireless_screen, NULL},
+		// Audiobooks back on the home screen in the slot Wireless held; what
+		// Wireless led to (Wi-Fi, Bluetooth, AirPlay...) now sits on More.
+		{"audiobooks", &icon_menu_audiobooks, NULL, audiobooks_open},
 		{"dac", &icon_menu_dac, &dachub_screen, NULL},
 		// The door to the More page, which holds Audiobooks and anything else
 		// that does not fit. The main menu has exactly six tiles, and one of

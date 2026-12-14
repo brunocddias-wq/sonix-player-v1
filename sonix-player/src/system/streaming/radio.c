@@ -851,6 +851,8 @@ static bool store_exec(const char *sql) {
 	return true;
 }
 
+static void seed_favourites(const char *sd_root);
+
 // Where radio.txt is looked for. Kept from the same call that opens the
 // database, so nothing else has to be told where the card is.
 static char store_root[256];
@@ -916,6 +918,7 @@ bool radio_store_open(const char *sd_root) {
 	snprintf(store_path, sizeof(store_path), "%s", path);
 	file_identity_read(path, &store_identity);
 
+	seed_favourites(sd_root);
 	printf("radio: %s open\n", path);
 	pthread_mutex_unlock(&store_lock);
 	return true;
@@ -1100,6 +1103,48 @@ bool radio_fav_contains_station(const radio_station_t *station) {
 	}
 	pthread_mutex_unlock(&store_lock);
 	return found;
+}
+
+// ---------------------------------------------------------------------------
+// The favourites a card starts with
+//
+// Belo Horizonte's stations, put among the favourites once per card: the
+// marker file under .local says it has been done, so a station the listener
+// removes stays removed. The uuid is the one radio.txt gives the same address,
+// so a radio.txt carrying these lines shows them starred.
+// ---------------------------------------------------------------------------
+
+static const struct {
+	const char *name;
+	const char *url;
+} SEED_FAVOURITES[] = {
+#include "radio_seed_bh.inc"
+};
+
+// Under store_lock, with the database open.
+static void seed_favourites(const char *sd_root) {
+	char marker[512];
+	int n = snprintf(marker, sizeof(marker), "%s/.local/radio_favourites_seeded", sd_root);
+	if (n < 0 || (size_t)n >= sizeof(marker)) {
+		return;
+	}
+	if (access(marker, F_OK) == 0) {
+		return;
+	}
+	for (size_t i = 0; i < sizeof(SEED_FAVOURITES) / sizeof(SEED_FAVOURITES[0]); i++) {
+		radio_station_t s;
+		memset(&s, 0, sizeof(s));
+		snprintf(s.name, sizeof(s.name), "%s", SEED_FAVOURITES[i].name);
+		snprintf(s.url, sizeof(s.url), "%s", SEED_FAVOURITES[i].url);
+		snprintf(s.uuid, sizeof(s.uuid), "txt:%.30s", s.url);
+		store_put("FAVOURITES", "added", &s);
+	}
+	FILE *f = fopen(marker, "w");
+	if (f) {
+		fputs("1\n", f);
+		fclose(f);
+	}
+	printf("radio: favourites seeded with %d stations\n", (int)(sizeof(SEED_FAVOURITES) / sizeof(SEED_FAVOURITES[0])));
 }
 
 void radio_fav_add(const radio_station_t *station) {
