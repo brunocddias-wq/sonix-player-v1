@@ -1,9 +1,13 @@
 #include "audiobooks.h"
 
+#include <dirent.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "lvgl/lvgl.h"
 
@@ -14,6 +18,7 @@
 #include "src/gui/shell/confirm.h"
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/keyboard.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/scrolltext.h"
 #include "src/gui/shell/settingsrow.h"
@@ -23,6 +28,7 @@
 #include "src/system/core/lang.h"
 #include "src/system/device/power.h"
 #include "src/system/library/audiobookdb.h"
+#include "src/system/library/library.h"
 #include "src/system/playback/audiobook.h"
 #include "src/system/playback/device_state.h"
 #include "src/system/playback/sleeptimer.h"
@@ -755,6 +761,285 @@ static void book_clicked_cb(lv_event_t *e) {
 	play_book(book);
 }
 
+// Deleting a book: holding its row asks, and a yes takes its file -- or its
+// folder, parts and all -- off the card and out of the shelves.
+static char scan_root[512]; // set when the scan page is built
+static char menu_book[512];
+
+// Written out rather than shelling out to `rm -rf`, like the files page: a
+// name with a quote in it is just a name.
+static bool remove_tree(const char *target) {
+	struct stat st;
+	if (lstat(target, &st) != 0) {
+		return errno == ENOENT;
+	}
+	if (!S_ISDIR(st.st_mode)) {
+		return unlink(target) == 0;
+	}
+	DIR *dir = opendir(target);
+	if (!dir) {
+		return false;
+	}
+	bool ok = true;
+	struct dirent *de;
+	while ((de = readdir(dir)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
+			continue;
+		}
+		char child[1024];
+		int n = snprintf(child, sizeof(child), "%s/%s", target, de->d_name);
+		if (n < 0 || (size_t)n >= sizeof(child) || !remove_tree(child)) {
+			ok = false;
+		}
+	}
+	closedir(dir);
+	return rmdir(target) == 0 && ok;
+}
+
+// Only ever something inside the audiobooks folder, never the folder itself.
+static bool deletable_book(const char *book) {
+	size_t root = strlen(scan_root);
+	return root > 1 && strncmp(book, scan_root, root) == 0 && book[root] == '/' && book[root + 1] &&
+		   !strstr(book, "/../");
+}
+
+static void delete_confirmed(void *user) {
+	(void)user;
+	if (!deletable_book(menu_book)) {
+		confirm_notice("files_could_not_delete_it", NULL);
+		return;
+	}
+
+	refresh_playmarks();
+	if (np_book[0] && strcmp(np_book, menu_book) == 0) {
+		device_state_stop();
+	}
+
+	char **parts = NULL;
+	if (audiobookdb_is_folder_book(menu_book)) {
+		audiobookdb_parts_for_each(menu_book, collect_part, &parts);
+	}
+
+	bool ok = remove_tree(menu_book);
+
+	if (ok) {
+		// The music library may have the same files filed as tracks.
+		int count = 0;
+		while (parts && parts[count]) {
+			count++;
+		}
+		if (count > 0) {
+			library_remove_tracks((const char *const *)parts, count);
+		} else {
+			const char *one = menu_book;
+			library_remove_tracks(&one, 1);
+		}
+		audiobookdb_forget(menu_book);
+	}
+	for (int i = 0; parts && parts[i]; i++) {
+		free(parts[i]);
+	}
+	free(parts);
+
+	refresh_stale();
+	refresh_playmarks();
+	window_update();
+	player_refresh_now_playing();
+
+	if (!ok) {
+		confirm_notice("files_could_not_delete_it", NULL);
+	}
+}
+
+// The book the menu is about, and its name as the row shows it.
+static char menu_name[256];
+
+static void menu_delete_action(void *user) {
+	(void)user;
+	char question[400];
+	snprintf(question, sizeof(question), tr("audiobook_delete_question"), menu_name);
+	confirm_show(question, "audiobook_delete_note", "delete", delete_confirmed, NULL);
+}
+
+static void menu_restart_action(void *user) {
+	(void)user;
+	// No file and second zero: the resume point falls back to the first part,
+	// from the beginning.
+	audiobookdb_save_position(menu_book, "", 0);
+	audiobookdb_unmark_finished(menu_book);
+	play_book(menu_book);
+}
+
+static void menu_finished_action(void *user) {
+	if (user) {
+		audiobookdb_unmark_finished(menu_book);
+	} else {
+		audiobookdb_mark_finished(menu_book);
+	}
+	refresh_stale();
+	window_update();
+}
+
+// --- renaming: a full-page layer with a field and the keyboard, as the files
+// page has. Only the name on the shelf changes; the files stay as they are.
+static lv_obj_t *rename_layer;
+static lv_obj_t *rename_field;
+static keyboard_t *rename_keyboard;
+
+static void rename_hide(void) {
+	if (rename_layer) {
+		lv_obj_set_hidden(rename_layer, true);
+	}
+}
+
+static void rename_accept_cb(lv_event_t *e) {
+	(void)e;
+	char name[256];
+	snprintf(name, sizeof(name), "%s", lv_textarea_get_text(rename_field));
+	// Trim the spaces either side.
+	char *start = name;
+	while (*start == ' ') {
+		start++;
+	}
+	size_t len = strlen(start);
+	while (len > 0 && start[len - 1] == ' ') {
+		start[--len] = '\0';
+	}
+	if (!start[0]) {
+		gui_notify_popup("files_name_invalid");
+		return;
+	}
+	rename_hide();
+	if (!audiobookdb_rename(menu_book, start)) {
+		gui_notify_popup("files_could_not_rename_it");
+	}
+	refresh_stale();
+	window_update();
+}
+
+static void rename_cancel_cb(lv_event_t *e) {
+	(void)e;
+	rename_hide();
+}
+
+static void menu_rename_action(void *user) {
+	(void)user;
+	lv_textarea_set_text(rename_field, menu_name);
+	keyboard_reset(rename_keyboard);
+	keyboard_set_field(rename_keyboard, rename_field);
+	lv_obj_set_hidden(rename_layer, false);
+	lv_obj_move_foreground(rename_layer);
+}
+
+static bool books_back_guard(void) {
+	if (popover_visible()) {
+		popover_close();
+		return true;
+	}
+	if (confirm_visible()) {
+		confirm_close();
+		return true;
+	}
+	if (rename_layer && !lv_obj_is_hidden(rename_layer)) {
+		rename_hide();
+		return true;
+	}
+	return false;
+}
+
+static void build_rename_layer(gui_config_t *cfg) {
+	rename_layer = lv_obj_create(books_screen);
+	lv_obj_set_size(rename_layer, cfg->screen_width, cfg->screen_height);
+	lv_obj_align(rename_layer, LV_ALIGN_TOP_LEFT, 0, 0);
+	lv_obj_add_style(rename_layer, &theme_style_screen, 0);
+	lv_obj_set_style_bg_opa(rename_layer, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_width(rename_layer, 0, 0);
+	lv_obj_set_style_radius(rename_layer, 0, 0);
+	lv_obj_set_style_pad_all(rename_layer, 0, 0);
+	lv_obj_set_scrollable(rename_layer, false);
+	lv_obj_set_hidden(rename_layer, true);
+
+	lv_obj_t *heading = lv_label_create(rename_layer);
+	lv_label_set_text(heading, tr("rename"));
+	lv_obj_add_style(heading, &theme_style_text, 0);
+	lv_obj_set_style_text_font(heading, &font_ui_24, 0);
+	lv_obj_align(heading, LV_ALIGN_TOP_LEFT, cfg->padding + 56 + 14, cfg->padding + cfg->top_bar_height + 10);
+
+	lv_obj_t *cancel = lv_btn_create(rename_layer);
+	settingsrow_place_corner_button(cancel, cfg, 0);
+	lv_obj_set_style_bg_opa(cancel, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(cancel, 0, 0);
+	lv_obj_set_style_shadow_width(cancel, 0, 0);
+	lv_obj_set_style_pad_all(cancel, 0, 0);
+	lv_obj_add_event_cb(cancel, rename_cancel_cb, LV_EVENT_CLICKED, NULL);
+
+	lv_obj_t *cancel_icon = lv_image_create(cancel);
+	lv_image_set_src(cancel_icon, &icon_close);
+	lv_obj_add_style(cancel_icon, &theme_style_icon, 0);
+	settingsrow_scale_corner_icon(cancel_icon, cfg);
+	lv_obj_center(cancel_icon);
+
+	rename_field = lv_textarea_create(rename_layer);
+	lv_textarea_set_one_line(rename_field, true);
+	lv_textarea_set_max_length(rename_field, 200);
+	lv_textarea_set_placeholder_text(rename_field, tr("name"));
+	lv_obj_set_size(rename_field, cfg->screen_width - 2 * cfg->padding, 62);
+	lv_obj_set_scrollbar_mode(rename_field, LV_SCROLLBAR_MODE_OFF);
+	lv_obj_align(rename_field, LV_ALIGN_TOP_LEFT, cfg->padding, cfg->padding + cfg->top_bar_height + 60);
+	lv_obj_add_style(rename_field, &theme_style_card, 0);
+	lv_obj_set_style_radius(rename_field, 12, 0);
+	lv_obj_set_style_border_width(rename_field, 0, 0);
+	lv_obj_set_style_shadow_width(rename_field, 0, 0);
+	lv_obj_set_style_pad_all(rename_field, 14, 0);
+	lv_obj_set_style_text_font(rename_field, &font_ui_24, 0);
+	keyboard_style_caret(rename_field);
+
+	rename_keyboard = keyboard_create(rename_layer, cfg->screen_width, cfg->screen_width < 320 ? 144 : 316, rename_field,
+									  NULL, "ok", rename_accept_cb, NULL);
+
+	switcher_set_back_guard(books_screen, books_back_guard);
+}
+
+// Holding a book opens its menu: rename, start again, mark as heard, delete.
+static void book_long_pressed_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	lv_obj_t *button = lv_event_get_current_target(e);
+	int index = -1;
+	for (int i = 0; i < ROW_POOL; i++) {
+		if (rows[i].button == button) {
+			index = rows[i].index;
+			break;
+		}
+	}
+	const char *name = NULL;
+	const char *path = NULL;
+	if (!row_at(index, &name, &path) || !path[0]) {
+		return;
+	}
+
+	// The lift that ends this press would otherwise arrive as a click and
+	// start the book.
+	lv_indev_t *indev = lv_indev_active();
+	if (indev) {
+		lv_indev_wait_release(indev);
+	}
+
+	snprintf(menu_book, sizeof(menu_book), "%s", path);
+	snprintf(menu_name, sizeof(menu_name), "%s", name);
+
+	bool finished = audiobookdb_is_finished(menu_book);
+	popover_item_t items[] = {
+		{"rename", menu_rename_action, NULL, false, false},
+		{"audiobook_menu_restart", menu_restart_action, NULL, false, false},
+		{finished ? "audiobook_menu_unfinished" : "audiobook_menu_finished", menu_finished_action,
+		 finished ? (void *)1 : NULL, false, false},
+		{"delete", menu_delete_action, NULL, false, false},
+	};
+	popover_show(button, items, (int)(sizeof(items) / sizeof(items[0])));
+}
+
 static void books_sort_cb(lv_event_t *e) { sort_menu_show(lv_event_get_current_target(e), books_list, reload_books); }
 
 static void books_loaded_cb(lv_event_t *e) {
@@ -792,6 +1077,7 @@ static void build_books_page(gui_config_t *cfg) {
 		lv_obj_set_event_bubble(row->button, true); // so the player sheet can be dragged in
 		lv_obj_add_event_cb(row->button, book_pressed_cb, LV_EVENT_PRESSED, NULL);
 		lv_obj_add_event_cb(row->button, book_clicked_cb, LV_EVENT_CLICKED, NULL);
+		lv_obj_add_event_cb(row->button, book_long_pressed_cb, LV_EVENT_LONG_PRESSED, NULL);
 		lv_obj_set_flex_flow(row->button, LV_FLEX_FLOW_ROW);
 		lv_obj_set_flex_align(row->button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
@@ -834,6 +1120,7 @@ static void build_books_page(gui_config_t *cfg) {
 	player_sheet_attach_drag(books_screen, true);
 	switcher_attach_back_gesture(books_screen);
 	lv_obj_add_event_cb(books_screen, books_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	build_rename_layer(cfg);
 }
 
 // ---------------------------------------------------------------------------

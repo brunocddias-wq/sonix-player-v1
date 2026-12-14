@@ -167,6 +167,10 @@ bool audiobookdb_open(const char *db_path) {
 		 "id INTEGER PRIMARY KEY, book TEXT, file TEXT, pos REAL, label TEXT DEFAULT '', created INT DEFAULT 0)");
 	exec("CREATE INDEX IF NOT EXISTS AUDIOBOOK_BOOKMARKS_BOOK ON AUDIOBOOK_BOOKMARKS(book)");
 
+	// Names the listener gave books by hand. A table of its own so a rescan,
+	// which reads the title back from the tags, does not undo them.
+	exec("CREATE TABLE IF NOT EXISTS AUDIOBOOK_NAMES(path TEXT PRIMARY KEY, name TEXT)");
+
 	int books = 0;
 	sqlite3_stmt *stmt = NULL;
 	if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM AUDIOBOOK_TABLE", -1, &stmt, NULL) == SQLITE_OK) {
@@ -1345,7 +1349,7 @@ static void insert_book(const char *path, const book_t *b) {
 						   "INSERT OR REPLACE INTO AUDIOBOOK_TABLE"
 						   "(path,name,size,mtime,author,series,series_part,added,folder,summary,"
 						   "last_played,resume_file,resume_pos)"
-						   " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,"
+						   " VALUES(?1,COALESCE((SELECT name FROM AUDIOBOOK_NAMES WHERE path=?1),?2),?3,?4,?5,?6,?7,?8,?9,?10,"
 						   "COALESCE((SELECT last_played FROM old_state WHERE path=?1),0),"
 						   "(SELECT resume_file FROM old_state WHERE path=?1),"
 						   "(SELECT resume_pos FROM old_state WHERE path=?1))",
@@ -1798,4 +1802,69 @@ void audiobookdb_scan_stop(void) {
 	if (scan_running) {
 		scan_cancel = true;
 	}
+}
+
+void audiobookdb_forget(const char *book) {
+	if (!book || !book[0]) {
+		return;
+	}
+
+	static const char *const SQL[] = {
+		"DELETE FROM AUDIOBOOK_TABLE WHERE path=?",
+		"DELETE FROM AUDIOBOOK_PARTS WHERE book=?",
+		"DELETE FROM AUDIOBOOK_FINISHED WHERE path=?",
+		"DELETE FROM AUDIOBOOK_BOOKMARKS WHERE book=?",
+		"DELETE FROM AUDIOBOOK_NAMES WHERE path=?",
+	};
+
+	pthread_mutex_lock(&db_lock);
+	if (db) {
+		for (size_t i = 0; i < sizeof(SQL) / sizeof(SQL[0]); i++) {
+			sqlite3_stmt *stmt = NULL;
+			if (sqlite3_prepare_v2(db, SQL[i], -1, &stmt, NULL) == SQLITE_OK) {
+				sqlite3_bind_text(stmt, 1, book, -1, SQLITE_TRANSIENT);
+				sqlite3_step(stmt);
+				sqlite3_finalize(stmt);
+			}
+		}
+	}
+	bump_generation();
+	pthread_mutex_unlock(&db_lock);
+}
+
+// Runs one statement binding `a` (and `b`, when given) under the lock.
+static bool run_bound(const char *sql, const char *a, const char *b) {
+	bool ok = false;
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, a, -1, SQLITE_TRANSIENT);
+		if (b) {
+			sqlite3_bind_text(stmt, 2, b, -1, SQLITE_TRANSIENT);
+		}
+		ok = sqlite3_step(stmt) == SQLITE_DONE;
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+bool audiobookdb_rename(const char *book, const char *name) {
+	if (!book || !book[0] || !name || !name[0]) {
+		return false;
+	}
+	pthread_mutex_lock(&db_lock);
+	bool ok = run_bound("INSERT OR REPLACE INTO AUDIOBOOK_NAMES(path, name) VALUES(?,?)", book, name) &&
+			  run_bound("UPDATE AUDIOBOOK_TABLE SET name=?2 WHERE path=?1", book, name);
+	bump_generation();
+	pthread_mutex_unlock(&db_lock);
+	return ok;
+}
+
+void audiobookdb_unmark_finished(const char *book) {
+	if (!book || !book[0]) {
+		return;
+	}
+	pthread_mutex_lock(&db_lock);
+	run_bound("DELETE FROM AUDIOBOOK_FINISHED WHERE path=?", book, NULL);
+	bump_generation();
+	pthread_mutex_unlock(&db_lock);
 }

@@ -211,4 +211,14 @@ int audiobookdb_bookmarks_for_each(const char *book, audiobook_bookmark_cb cb, v
 typedef bool (*audiobook_bookmarked_book_cb)(const char *title, const char *book, int count, void *user);
 int audiobookdb_bookmarked_books_for_each(audiobook_bookmarked_book_cb cb, void *user);
 
+// Forgets a book the user has deleted from the card: its row, its parts, its
+// finished mark and its bookmarks. The files are the caller's business.
+void audiobookdb_forget(const char *book);
+
+// Gives a book a name of its own, kept across rescans.
+bool audiobookdb_rename(const char *book, const char *name);
+
+// Takes a book back off the finished list.
+void audiobookdb_unmark_finished(const char *book);
+
 #endif /* AUDIOBOOKDB_H */
