@@ -11,8 +11,10 @@
 #include "src/system/device/system.h"
 #include "src/system/device/usb.h"
 
+#include <alsa/asoundlib.h>
 #include <errno.h>
 #include <dirent.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -392,13 +394,13 @@ static bool gadget_build(void) {
 	write_noted(GADGET "/idVendor", DAC_ID_VENDOR);
 	write_noted(GADGET "/idProduct", DAC_ID_PRODUCT);
 
-	// No IN stream. The kernel defaults p_chmask to 3, which would declare a
-	// capture interface -- the device as a microphone -- that nothing here ever
-	// feeds, and a host that opens a streaming interface which never delivers a
-	// packet is entitled to give up on the whole device. The stock player can
-	// afford the default because it pumps snd_pcm_readi() into that endpoint
-	// from a second thread.
-	write_file(UAC_FUNC "/p_chmask", "0");
+	// Microphone test: p_chmask is left at the kernel default (3), as the stock
+	// script does, so the host sees a capture interface. mic_main() feeds it
+	// the way the stock player does -- ALSA capture on hw:0,0 written to
+	// /dev/uac_sa -- and logs what it finds.
+	write_file(UAC_FUNC "/p_chmask", "3");
+	write_file(UAC_FUNC "/p_ssize", "2");
+	write_file(UAC_FUNC "/p_srate", "48000");
 
 	mkdir(GADGET "/strings/0x409", 0755);
 	mkdir(GADGET "/configs/c.1", 0755);
@@ -795,6 +797,140 @@ static void *audio_main(void *arg) {
 // out to umount and mount, and wait_for_node() waits up to five seconds for
 // /dev/uac_sa to appear. Inline, that would freeze the interface for the whole
 // of it.
+// Microphone test. The stock player opens ALSA capture "hw:0,0" (S16_LE,
+// "dmic"), and writes what it reads to /dev/uac_sa. Same here, with the log
+// saying every step: which sound nodes exist, whether capture opens, and what
+// the writes return. Never blocks for long, so stop can join it.
+static pthread_t mic_thread;
+static bool mic_thread_valid;
+static volatile bool mic_running;
+
+static void mic_log_sound_nodes(const char *when) {
+	char list[512] = "";
+	DIR *dir = opendir("/dev/snd");
+	if (dir) {
+		struct dirent *de;
+		while ((de = readdir(dir)) != NULL) {
+			if (de->d_name[0] == '.') {
+				continue;
+			}
+			size_t len = strlen(list);
+			snprintf(list + len, sizeof(list) - len, "%s ", de->d_name);
+		}
+		closedir(dir);
+	}
+	printf("usbdac: mic: /dev/snd (%s): %s\n", when, list[0] ? list : "(none)");
+}
+
+static snd_pcm_t *mic_open(int *channels_out) {
+	static int last_err = 1;
+	snd_pcm_t *pcm = NULL;
+	int err = snd_pcm_open(&pcm, "hw:0,0", SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
+	if (err < 0) {
+		if (err != last_err) {
+			printf("usbdac: mic: capture open hw:0,0 -> %s\n", snd_strerror(err));
+			last_err = err;
+		}
+		return NULL;
+	}
+	last_err = 0;
+	for (int ch = 2; ch >= 1; ch--) {
+		err = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, (unsigned)ch, 48000, 1,
+								 100000);
+		if (err == 0) {
+			printf("usbdac: mic: capture hw:0,0 open, 48000 Hz S16_LE %d ch\n", ch);
+			*channels_out = ch;
+			return pcm;
+		}
+		printf("usbdac: mic: capture params %d ch -> %s\n", ch, snd_strerror(err));
+	}
+	snd_pcm_close(pcm);
+	return NULL;
+}
+
+static void *mic_main(void *arg) {
+	(void)arg;
+	mic_log_sound_nodes("DAC on");
+	int16_t in[480 * 2];
+	int16_t out[480 * 2];
+	snd_pcm_t *pcm = NULL;
+	int channels = 2;
+	long writes = 0, write_errors = 0;
+	int ticks = 0;
+
+	while (mic_running) {
+		if (!pcm) {
+			pcm = mic_open(&channels);
+			if (!pcm) {
+				// Every 10 s, see whether a capture node has turned up since.
+				if (++ticks % 20 == 0) {
+					mic_log_sound_nodes("still no capture");
+				}
+				usleep(500000);
+				continue;
+			}
+		}
+		// Non-blocking, so DAC off never waits on a capture that delivers nothing.
+		if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) {
+			snd_pcm_start(pcm);
+		}
+		int ready = snd_pcm_wait(pcm, 200);
+		if (ready == 0) {
+			continue;
+		}
+		if (ready < 0) {
+			if (snd_pcm_recover(pcm, ready, 1) < 0) {
+				snd_pcm_close(pcm);
+				pcm = NULL;
+				usleep(500000);
+			}
+			continue;
+		}
+		snd_pcm_sframes_t got = snd_pcm_readi(pcm, in, 480);
+		if (got == -EAGAIN || got == 0) {
+			continue;
+		}
+		if (got < 0) {
+			printf("usbdac: mic: read -> %s\n", snd_strerror((int)got));
+			if (snd_pcm_recover(pcm, (int)got, 1) < 0) {
+				snd_pcm_close(pcm);
+				pcm = NULL;
+				usleep(500000);
+			}
+			continue;
+		}
+		// The gadget takes stereo.
+		const int16_t *src = in;
+		if (channels == 1) {
+			for (snd_pcm_sframes_t i = 0; i < got; i++) {
+				out[2 * i] = out[2 * i + 1] = in[i];
+			}
+			src = out;
+		}
+		int fd = node_fd;
+		if (fd < 0) {
+			break;
+		}
+		struct pollfd p = {.fd = fd, .events = POLLOUT};
+		if (poll(&p, 1, 100) <= 0 || !(p.revents & POLLOUT)) {
+			continue; // the host is not taking the microphone right now
+		}
+		ssize_t w = write(fd, src, (size_t)got * 2 * sizeof(int16_t));
+		if (w < 0) {
+			if (write_errors++ < 5) {
+				printf("usbdac: mic: write -> %s\n", strerror(errno));
+			}
+		} else if (writes++ == 0) {
+			printf("usbdac: mic: first write to the host: %zd bytes\n", w);
+		}
+	}
+	if (pcm) {
+		snd_pcm_close(pcm);
+	}
+	printf("usbdac: mic: stopped (%ld writes, %ld errors)\n", writes, write_errors);
+	return NULL;
+}
+
 static void *start_main(void *arg) {
 	(void)arg;
 
@@ -845,6 +981,13 @@ static void *start_main(void *arg) {
 		goto failed;
 	}
 	thread_valid = true;
+
+	mic_running = true;
+	mic_thread_valid = pthread_create(&mic_thread, NULL, mic_main, NULL) == 0;
+	if (!mic_thread_valid) {
+		mic_running = false;
+		printf("usbdac: mic: thread not started\n");
+	}
 
 	pthread_mutex_lock(&lock);
 	state.starting = false;
@@ -898,6 +1041,13 @@ void usbdac_stop(void) {
 	}
 
 	running = false;
+
+	// The microphone thread first, while the node is still open under it.
+	mic_running = false;
+	if (mic_thread_valid) {
+		pthread_join(mic_thread, NULL);
+		mic_thread_valid = false;
+	}
 
 	// Closing the node under the thread is what brings it back if it is
 	// sitting in read(). A char device gives no shutdown() to lean on the way
