@@ -152,7 +152,7 @@ static void refresh(void) {
 
 	if (!st.active) {
 		show_rate("--", "", NULL);
-		lv_label_set_text(status_label, tr("dac_note"));
+		lv_label_set_text(status_label, ""); // off: the switch above already says so
 		return;
 	}
 
