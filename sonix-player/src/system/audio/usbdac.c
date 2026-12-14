@@ -930,6 +930,37 @@ void usbdac_stop(void) {
 	printf("usbdac: DAC mode off\n");
 }
 
+bool usbdac_host_connected(void) {
+	// "configured" once a computer has enumerated the gadget. One small sysfs
+	// file, read only while the DAC page is open and the mode is on.
+	DIR *dir = opendir("/sys/class/udc");
+	if (!dir) {
+		return false;
+	}
+	bool configured = false;
+	struct dirent *de;
+	while ((de = readdir(dir)) != NULL) {
+		if (de->d_name[0] == '.') {
+			continue;
+		}
+		char path[256];
+		snprintf(path, sizeof(path), "/sys/class/udc/%s/state", de->d_name);
+		FILE *f = fopen(path, "r");
+		if (!f) {
+			continue;
+		}
+		char text[32] = "";
+		if (fgets(text, sizeof(text), f)) {
+			text[strcspn(text, "\r\n")] = '\0';
+			configured = strcmp(text, "configured") == 0;
+		}
+		fclose(f);
+		break;
+	}
+	closedir(dir);
+	return configured;
+}
+
 bool usbdac_is_active(void) {
 	pthread_mutex_lock(&lock);
 	bool on = state.active;

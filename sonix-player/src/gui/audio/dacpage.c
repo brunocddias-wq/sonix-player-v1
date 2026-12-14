@@ -36,6 +36,7 @@ static lv_obj_t *charge_btn;
 static lv_obj_t *charge_glyph;
 static lv_timer_t *poll_timer;
 static unsigned last_serial = (unsigned)-1;
+static int last_host = -1; // usbdac_host_connected() at the last redraw, -1 when the mode is off
 static lv_color_t status_normal_color; // the theme's colour, captured at build time
 
 static void refresh_charge_glyph(void) {
@@ -158,7 +159,7 @@ static void refresh(void) {
 
 	if (!st.streaming) {
 		show_rate("--", "kHz", NULL);
-		lv_label_set_text(status_label, tr("dac_waiting"));
+		lv_label_set_text(status_label, tr(usbdac_host_connected() ? "dac_waiting" : "dac_connect_pc"));
 		return;
 	}
 
@@ -184,10 +185,14 @@ static void poll_cb(lv_timer_t *timer) {
 	// EQ, PEQ and gain can also change from the control centre.
 	refresh_tiles();
 	unsigned now = usbdac_serial();
-	if (now == last_serial) {
+	// The cable going in or out does not touch the DAC state, so watch the
+	// controller too while the mode is on.
+	int host = usbdac_is_active() ? (int)usbdac_host_connected() : -1;
+	if (now == last_serial && host == last_host) {
 		return;
 	}
 	last_serial = now;
+	last_host = host;
 	refresh();
 }
 
