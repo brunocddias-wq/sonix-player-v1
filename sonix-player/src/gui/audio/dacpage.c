@@ -1,6 +1,8 @@
 #include "dacpage.h"
 
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "src/gui/shell/confirm.h"
 #include "src/gui/fonts/fonts.h"
@@ -8,16 +10,28 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
+#include "src/gui/settings/musicsettings.h"
 #include "src/system/core/lang.h"
+#include "src/system/audio/eq.h"
 #include "src/system/audio/usbdac.h"
 
 lv_obj_t *dacpage_screen;
 
 static lv_obj_t *mode_switch;
 static lv_obj_t *low_latency_switch;
-static lv_obj_t *big_icon;
-static lv_obj_t *format_label;
+static lv_obj_t *rate_label;  // the big sample-rate number
+static lv_obj_t *unit_label;  // "kHz" beside it
+static lv_obj_t *badge;		  // PCM / DSD pill
+static lv_obj_t *badge_label;
 static lv_obj_t *status_label;
+static const lv_font_t *rate_font_big;
+static const lv_font_t *rate_font_small;
+
+// The three quick tiles under the readout, as on the stock DAC screen.
+enum { TILE_EQ, TILE_PEQ, TILE_GAIN, TILE_COUNT };
+static lv_obj_t *tile_value[TILE_COUNT];
+static lv_obj_t *tile_value_label[TILE_COUNT];
+static lv_color_t tile_text_color;
 static lv_obj_t *charge_btn;
 static lv_obj_t *charge_glyph;
 static lv_timer_t *poll_timer;
@@ -33,9 +47,75 @@ static void refresh_charge_glyph(void) {
 	lv_image_set_src(charge_glyph, usbdac_charging_enabled() ? &icon_zap : &icon_zap_off);
 }
 
+static bool tile_is_on(int tile) {
+	switch (tile) {
+	case TILE_EQ:
+		return eq_get_enabled();
+	case TILE_PEQ:
+		return peq_get_enabled();
+	default:
+		return musicsettings_high_gain();
+	}
+}
+
+static void refresh_tiles(void) {
+	for (int i = 0; i < TILE_COUNT; i++) {
+		if (!tile_value[i]) {
+			continue;
+		}
+		bool on = tile_is_on(i);
+		const char *key = i == TILE_GAIN ? (on ? "dac_gain_high" : "dac_gain_low") : (on ? "dac_val_on" : "dac_val_off");
+		lv_label_set_text(tile_value_label[i], tr(key));
+		lv_obj_remove_style(tile_value[i], &theme_style_accent_bg, 0);
+		lv_obj_remove_style(tile_value[i], &theme_style_card_pressed, 0);
+		if (on) {
+			lv_obj_add_style(tile_value[i], &theme_style_accent_bg, 0);
+			lv_obj_set_style_text_color(tile_value_label[i], theme_on_accent(), 0);
+		} else {
+			lv_obj_add_style(tile_value[i], &theme_style_card_pressed, 0);
+			lv_obj_set_style_text_color(tile_value_label[i], tile_text_color, 0);
+		}
+	}
+}
+
+static void tile_cb(lv_event_t *e) {
+	int tile = (int)(intptr_t)lv_event_get_user_data(e);
+	switch (tile) {
+	case TILE_EQ:
+		eq_set_enabled(!eq_get_enabled());
+		break;
+	case TILE_PEQ:
+		peq_set_enabled(!peq_get_enabled());
+		break;
+	default:
+		musicsettings_set_high_gain(!musicsettings_high_gain());
+		break;
+	}
+	refresh_tiles();
+}
+
+// The readout: the rate in large type, its unit beside it, the PCM/DSD pill.
+// "--" while nothing is coming from the computer.
+static void show_rate(const char *number, const char *unit, const char *format) {
+	lv_label_set_text(rate_label, number);
+	lv_obj_set_style_text_font(rate_label, strlen(number) > 4 ? rate_font_small : rate_font_big, 0);
+	lv_label_set_text(unit_label, unit);
+	// The unit and the status follow the number, whose width just changed.
+	lv_obj_update_layout(rate_label);
+	lv_obj_align_to(unit_label, rate_label, LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -8);
+	lv_obj_align_to(status_label, rate_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 0);
+	if (format) {
+		lv_label_set_text(badge_label, format);
+		lv_obj_set_hidden(badge, false);
+	} else {
+		lv_obj_set_hidden(badge, true);
+	}
+}
+
 static void refresh(void) {
 	usbdac_state_t st;
 	usbdac_get_state(&st);
+	refresh_tiles();
 
 	// The switch follows the mode rather than the finger: a start that failed
 	// must not leave the toggle sitting proudly in the on position.
@@ -58,44 +138,41 @@ static void refresh(void) {
 	lv_obj_set_style_text_color(status_label, status_normal_color, 0);
 
 	if (st.error[0]) {
-		lv_label_set_text(format_label, "");
+		show_rate("--", "", NULL);
 		lv_label_set_text(status_label, st.error);
 		lv_obj_set_style_text_color(status_label, lv_color_make(224, 27, 36), 0);
 		return;
 	}
 
 	if (st.starting) {
-		lv_label_set_text(format_label, "");
+		show_rate("--", "", NULL);
 		lv_label_set_text(status_label, tr("dac_turning_on_2"));
 		return;
 	}
 
 	if (!st.active) {
-		lv_label_set_text(format_label, "");
+		show_rate("--", "", NULL);
 		lv_label_set_text(status_label, tr("dac_note"));
 		return;
 	}
 
 	if (!st.streaming) {
-		lv_label_set_text(format_label, "");
+		show_rate("--", "kHz", NULL);
 		lv_label_set_text(status_label, tr("dac_waiting"));
 		return;
 	}
 
-	// The numbers under the icon. The rate is the host's choice: the gadget
-	// announces the whole range and the computer picks one.
-	//
-	// Sample rate only: the driver always delivers 32-bit words whatever the
-	// host negotiated, so a bit depth printed here would always read 32.
-	char text[64];
-	if (st.dsd) {
-		snprintf(text, sizeof(text), "DSD  %d Hz", st.sample_rate);
-	} else if (st.sample_rate % 1000 == 0) {
-		snprintf(text, sizeof(text), "%d kHz", st.sample_rate / 1000);
+	// The rate is the host's choice: the gadget announces the whole range and
+	// the computer picks one. Sample rate only: the driver always delivers
+	// 32-bit words whatever the host negotiated, so a bit depth would always
+	// read 32.
+	char number[16];
+	if (st.sample_rate % 1000 == 0) {
+		snprintf(number, sizeof(number), "%d", st.sample_rate / 1000);
 	} else {
-		snprintf(text, sizeof(text), "%.1f kHz", st.sample_rate / 1000.0);
+		snprintf(number, sizeof(number), "%.1f", st.sample_rate / 1000.0);
 	}
-	lv_label_set_text(format_label, text);
+	show_rate(number, "kHz", st.dsd ? "DSD" : "PCM");
 	lv_label_set_text(status_label, tr(st.low_latency_fallback ? "dac_low_latency_fallback" : "dac_playing"));
 }
 
@@ -104,6 +181,8 @@ static void poll_cb(lv_timer_t *timer) {
 	if (lv_screen_active() != dacpage_screen) {
 		return;
 	}
+	// EQ, PEQ and gain can also change from the control centre.
+	refresh_tiles();
 	unsigned now = usbdac_serial();
 	if (now == last_serial) {
 		return;
@@ -260,6 +339,103 @@ void dacpage_init(gui_config_t *cfg) {
 	lv_obj_set_clickable(mode_row, true);
 	lv_obj_add_event_cb(mode_row, mode_row_cb, LV_EVENT_CLICKED, NULL);
 
+	// The readout card, in the stock DAC screen's spirit: the rate in large
+	// type with its unit, a PCM/DSD pill at the right, the status underneath.
+	rate_font_big = compact ? &font_ui_64_bold : &font_ui_72;
+	rate_font_small = &font_ui_36_bold;
+	lv_obj_t *hero = lv_obj_create(container);
+	lv_obj_add_style(hero, &theme_style_card, 0);
+	lv_obj_set_size(hero, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_all(hero, compact ? 10 : 16, 0);
+	lv_obj_set_style_radius(hero, compact ? 14 : 20, 0);
+	lv_obj_set_style_border_width(hero, 0, 0);
+	lv_obj_set_style_margin_top(hero, compact ? 4 : 12, 0);
+	lv_obj_remove_flag(hero, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(hero, LV_OBJ_FLAG_CLICKABLE);
+
+	rate_label = lv_label_create(hero);
+	lv_obj_add_style(rate_label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(rate_label, rate_font_big, 0);
+	lv_label_set_text(rate_label, "--");
+	lv_obj_align(rate_label, LV_ALIGN_TOP_LEFT, 0, 0);
+
+	unit_label = lv_label_create(hero);
+	lv_obj_add_style(unit_label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(unit_label, compact ? &font_ui_20_bold : &font_ui_24_bold, 0);
+	lv_label_set_text(unit_label, "");
+	lv_obj_align_to(unit_label, rate_label, LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -8);
+
+	badge = lv_obj_create(hero);
+	lv_obj_add_style(badge, &theme_style_accent_bg, 0);
+	int badge_side = compact ? 44 : 64;
+	lv_obj_set_size(badge, badge_side, badge_side);
+	lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_border_width(badge, 0, 0);
+	lv_obj_set_style_pad_all(badge, 0, 0);
+	lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, 0, compact ? 10 : 14);
+	badge_label = lv_label_create(badge);
+	lv_obj_set_style_text_font(badge_label, compact ? &font_ui_16 : &font_ui_22_bold, 0);
+	lv_obj_set_style_text_color(badge_label, theme_on_accent(), 0);
+	lv_label_set_text(badge_label, "PCM");
+	lv_obj_center(badge_label);
+	lv_obj_set_hidden(badge, true);
+
+	status_label = lv_label_create(hero);
+	lv_obj_set_width(status_label, lv_pct(100));
+	lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
+	lv_obj_add_style(status_label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(status_label, compact ? &font_ui_14 : &font_ui_20, 0);
+	lv_obj_align_to(status_label, rate_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, compact ? 0 : 4);
+	lv_label_set_text(status_label, "");
+	status_normal_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
+
+	// EQ, PEQ and gain, one tap each, as on the stock DAC screen.
+	lv_obj_t *tiles = lv_obj_create(container);
+	lv_obj_remove_style_all(tiles);
+	lv_obj_set_size(tiles, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(tiles, LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_column(tiles, compact ? 6 : 10, 0);
+	lv_obj_set_style_margin_top(tiles, compact ? 2 : 8, 0);
+	lv_obj_remove_flag(tiles, LV_OBJ_FLAG_SCROLLABLE);
+	static const char *const captions[TILE_COUNT] = {"dac_tile_eq", "dac_tile_peq", "dac_tile_gain"};
+	lv_obj_t *probe = lv_label_create(tiles);
+	lv_obj_add_style(probe, &theme_style_text, 0);
+	tile_text_color = lv_obj_get_style_text_color(probe, LV_PART_MAIN);
+	lv_obj_delete(probe);
+	for (int i = 0; i < TILE_COUNT; i++) {
+		lv_obj_t *tile = lv_obj_create(tiles);
+		lv_obj_remove_style_all(tile);
+		lv_obj_set_height(tile, LV_SIZE_CONTENT);
+		lv_obj_set_flex_grow(tile, 1);
+		lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_row(tile, 2, 0);
+		lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_event_cb(tile, tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+		lv_obj_t *caption = lv_label_create(tile);
+		lv_obj_add_style(caption, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(caption, compact ? &font_ui_14 : &font_ui_18, 0);
+		lv_label_set_text(caption, tr(captions[i]));
+
+		lv_obj_t *value = lv_obj_create(tile);
+		lv_obj_set_size(value, lv_pct(100), compact ? 34 : 48);
+		lv_obj_set_style_radius(value, compact ? 10 : 14, 0);
+		lv_obj_set_style_border_width(value, 0, 0);
+		lv_obj_set_style_pad_all(value, 0, 0);
+		lv_obj_remove_flag(value, LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_remove_flag(value, LV_OBJ_FLAG_CLICKABLE); // the tile takes the press
+		tile_value[i] = value;
+		lv_obj_t *value_label = lv_label_create(value);
+		lv_obj_set_style_text_font(value_label, compact ? &font_ui_18 : &font_ui_24_bold, 0);
+		lv_obj_center(value_label);
+		tile_value_label[i] = value_label;
+	}
+	refresh_tiles();
+
 	// Smaller ALSA buffering is opt-in. It is saved across boots and can be
 	// changed while the host is streaming; the worker reopens its output PCM
 	// on the next input block, using a standard-buffer fallback if needed.
@@ -270,45 +446,6 @@ void dacpage_init(gui_config_t *cfg) {
 	}
 	lv_obj_set_clickable(latency_row, true);
 	lv_obj_add_event_cb(latency_row, low_latency_row_cb, LV_EVENT_CLICKED, NULL);
-
-	// Straight into the flex flow, with no alignment of its own: the container
-	// settingsrow_page() builds already centres its children on the cross axis,
-	// and an object positioned by alignment leaves the flow and is measured as
-	// taking no space, so it would overlap the row above and steal its presses.
-	// The original 200 px mark nearly fills the V1's 240 px panel and pushes the
-	// status copy below the fold. Give the image a compact layout box as well as
-	// a smaller draw scale so it takes only the space it visibly occupies.
-	big_icon = lv_image_create(container);
-	lv_image_set_src(big_icon, &icon_dac_page);
-	int icon_size = compact ? 96 : 200;
-	int source_side = LV_MAX((int)icon_dac_page.header.w, (int)icon_dac_page.header.h);
-	lv_obj_set_size(big_icon, icon_size, icon_size);
-	lv_image_set_inner_align(big_icon, LV_IMAGE_ALIGN_CENTER);
-	if (source_side > 0) {
-		lv_image_set_scale(big_icon, (uint32_t)(LV_SCALE_NONE * icon_size / source_side));
-	}
-	lv_obj_set_style_margin_top(big_icon, compact ? 8 : 40, 0);
-
-	format_label = lv_label_create(container);
-	lv_obj_set_width(format_label, lv_pct(100));
-	lv_label_set_long_mode(format_label, LV_LABEL_LONG_WRAP);
-	// The theme's own text style, not the inherited default, which is black and
-	// so invisible on the dark theme.
-	lv_obj_add_style(format_label, &theme_style_text, 0);
-	lv_obj_set_style_text_align(format_label, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_style_text_font(format_label, compact ? &font_ui_20_bold : &font_ui_24_bold, 0);
-	lv_obj_set_style_margin_top(format_label, compact ? 6 : 20, 0);
-	lv_label_set_text(format_label, "");
-
-	status_label = lv_label_create(container);
-	lv_obj_set_width(status_label, lv_pct(100));
-	lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
-	lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_add_style(status_label, &theme_style_text_dim, 0);
-	lv_obj_set_style_text_font(status_label, compact ? &font_ui_14 : &font_ui_22, 0);
-	lv_obj_set_style_margin_top(status_label, compact ? 2 : 10, 0);
-	lv_label_set_text(status_label, "");
-	status_normal_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
 
 	charge_btn = corner_button(cfg, 0, &icon_zap, &charge_glyph);
 	lv_obj_add_event_cb(charge_btn, charge_cb, LV_EVENT_CLICKED, NULL);
