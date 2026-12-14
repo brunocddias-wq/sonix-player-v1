@@ -16,7 +16,9 @@
 #include "src/system/device/system.h"
 #include "src/system/library/library.h"
 
-#define CANDIDATE_MAX 256
+// Room for every folder a full card offers: new folders come last in a FAT
+// directory, so a smaller cap cut off exactly the ones just made.
+#define CANDIDATE_MAX 1024
 
 typedef struct {
 	char path[512];
