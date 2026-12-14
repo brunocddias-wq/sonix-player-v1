@@ -2845,12 +2845,12 @@ static bool radios_held_by_receiver(void) {
 	// user there left Bluetooth impossible to switch off. With nothing being
 	// received there is nothing to interrupt: end the session and let the
 	// switch do what was asked.
-	if (!btreceiver_is_active()) {
-		btreceiversession_end();
-		return false;
-	}
-	gui_notify_popup(btreceiversession_background() ? "btreceiver_stop_from_card" : "btreceiver_radios_held");
-	return true;
+	//
+	// The same holds while a phone is connected or even playing: the switch is
+	// the way the user asks for Bluetooth off, so the receiver is stopped and
+	// the switch goes ahead, instead of a notice sending them elsewhere.
+	btreceiversession_end();
+	return false;
 }
 
 static void wifi_clicked_cb(lv_event_t *e) {
