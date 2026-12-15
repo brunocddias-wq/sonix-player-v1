@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "src/system/core/lang.h"
 #include "src/system/core/utils.h"
 #include "src/system/db/sqlite3.h"
 #include "src/system/library/library.h" // library_collate_listorder: the shared ordering
@@ -542,12 +543,79 @@ typedef struct {
 
 static queued_position_t queued;
 
-// Under db_lock.
+// Under db_lock. A saved place that falls from well into a file back to its
+// first seconds (a replay from the top after an output failure, a stray tap)
+// would otherwise be gone for good: the old place is kept as a bookmark first,
+// one tap away in the book's list. A mark already within a few seconds of it
+// is moved rather than doubled, and a full list is left alone.
+#define RESET_FROM_SECONDS 120.0
+#define RESET_TO_SECONDS 30.0
+static void keep_position_before_reset(const char *book_path, const char *file, double seconds) {
+	if (seconds >= RESET_TO_SECONDS) {
+		return;
+	}
+	sqlite3_stmt *stmt = NULL;
+	char old_file[512] = "";
+	double old_pos = 0;
+	if (sqlite3_prepare_v2(db, "SELECT resume_file, resume_pos FROM AUDIOBOOK_TABLE WHERE path=?", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book_path, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *f = (const char *)sqlite3_column_text(stmt, 0);
+			snprintf(old_file, sizeof(old_file), "%s", f ? f : "");
+			old_pos = sqlite3_column_double(stmt, 1);
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (old_pos < RESET_FROM_SECONDS || strcmp(old_file, file) != 0) {
+		return;
+	}
+
+	const char *label = tr("audiobook_mark_before_reset");
+	sqlite3_int64 near = 0;
+	int count = 0;
+	if (sqlite3_prepare_v2(db, "SELECT id FROM AUDIOBOOK_BOOKMARKS WHERE book=? AND file=? AND ABS(pos - ?) < 10 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book_path, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, 2, old_file, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_double(stmt, 3, old_pos);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			near = sqlite3_column_int64(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (near > 0) {
+		fprintf(stderr, "audiobook: place %.0f s already has a bookmark before the reset to %.0f s\n", old_pos, seconds);
+		return;
+	}
+	if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM AUDIOBOOK_BOOKMARKS WHERE book=?", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book_path, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			count = sqlite3_column_int(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (count >= BOOKMARKS_PER_BOOK) {
+		fprintf(stderr, "audiobook: bookmark list full; place %.0f s not kept before the reset\n", old_pos);
+		return;
+	}
+	if (sqlite3_prepare_v2(db, "INSERT INTO AUDIOBOOK_BOOKMARKS(book, file, pos, label, created) VALUES(?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book_path, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, 2, old_file, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_double(stmt, 3, old_pos);
+		sqlite3_bind_text(stmt, 4, label, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(stmt, 5, (sqlite3_int64)time(NULL));
+		if (sqlite3_step(stmt) == SQLITE_DONE) {
+			fprintf(stderr, "audiobook: place %.0f s kept as a bookmark before the reset to %.0f s\n", old_pos, seconds);
+		}
+		sqlite3_finalize(stmt);
+	}
+}
+
 static void write_position_locked(const char *book_path, const char *file, double seconds, unsigned long long seq) {
 	if (!db || (seq <= position_written && strcmp(book_path, position_written_book) == 0)) {
 		return;
 	}
 	sqlite3_stmt *stmt = NULL;
+	keep_position_before_reset(book_path, file, seconds);
 	if (sqlite3_prepare_v2(db, "UPDATE AUDIOBOOK_TABLE SET resume_file=?, resume_pos=?, last_played=? WHERE path=?", -1, &stmt, NULL) == SQLITE_OK) {
 		sqlite3_bind_text(stmt, 1, file, -1, SQLITE_TRANSIENT);
 		sqlite3_bind_double(stmt, 2, seconds);
