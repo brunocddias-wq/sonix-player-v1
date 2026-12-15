@@ -169,6 +169,7 @@ static lv_obj_t *trip_list;
 static lv_obj_t *trip_play_btn;
 static lv_obj_t *trip_play_label;
 static lv_obj_t *trip_all_switch;
+static lv_obj_t *trip_shuffle_switch;
 static lv_obj_t *trip_rows[TRIP_FOLDERS];
 static lv_obj_t *trip_counts_lbl[TRIP_FOLDERS];
 
@@ -483,6 +484,14 @@ static void trip_all_cb(lv_event_t *e) {
 	trip_paint();
 }
 
+// Shuffled or in order, right on the screen and remembered, instead of asked
+// every time before it opens.
+static void trip_shuffle_cb(lv_event_t *e) {
+	(void)e;
+	trip_shuffled = lv_obj_has_state(trip_shuffle_switch, LV_STATE_CHECKED);
+	config_set_bool("foryou", "trip_shuffle", trip_shuffled);
+}
+
 static void trip_play_cb(lv_event_t *e) {
 	(void)e;
 	trip_play(-1);
@@ -566,6 +575,7 @@ static void trip_build_screen(void) {
 	lv_obj_set_style_text_font(trip_play_label, &font_ui_24, 0);
 	lv_obj_set_style_text_color(trip_play_label, theme_on_accent(), 0);
 
+	settingsrow_toggle(container, "foryou_trip_random", &trip_shuffle_switch, trip_shuffle_cb);
 	settingsrow_toggle(container, "foryou_trip_all", &trip_all_switch, trip_all_cb);
 
 	trip_list = lv_obj_create(container);
@@ -581,9 +591,10 @@ static void trip_build_screen(void) {
 	switcher_attach_back_gesture(trip_screen);
 }
 
-// After "shuffled or in order". One folder needs no choosing.
+// One folder needs no choosing: it plays at once, shuffled or not as last set.
 static void trip_choose(void *user) {
-	trip_shuffled = (intptr_t)user != 0;
+	(void)user;
+	trip_shuffled = config_get_bool("foryou", "trip_shuffle", true);
 	trip_ndirs = library_excluded_folders(trip_dirs, TRIP_FOLDERS);
 	if (trip_ndirs <= 0) {
 		gui_notify_popup("foryou_trip_no_folders");
@@ -601,6 +612,11 @@ static void trip_choose(void *user) {
 		trip_build_screen();
 	}
 	trip_load_selection();
+	if (trip_shuffled) {
+		lv_obj_add_state(trip_shuffle_switch, LV_STATE_CHECKED);
+	} else {
+		lv_obj_remove_state(trip_shuffle_switch, LV_STATE_CHECKED);
+	}
 	for (int i = 0; i < trip_ndirs; i++) {
 		trip_count[i] = -1;
 	}
@@ -622,11 +638,8 @@ static void foryou_trip(void *user) {
 		gui_notify_popup("foryou_trip_no_folders");
 		return;
 	}
-	// The system's own question card: what is about to play, then the two
-	// ways of playing it. A tap outside puts it away.
-	confirm_show_with_cancel("foryou_trip", "foryou_trip_message", "foryou_trip_random", trip_choose,
-							 (void *)(intptr_t)1, "foryou_trip_order", trip_choose, (void *)(intptr_t)0);
-	confirm_dismiss_outside();
+	// Straight to the screen: shuffled or in order is a switch on it now.
+	trip_choose(NULL);
 }
 
 // The tracks skipped three times or more, as a list that plays like any other.
