@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "src/gui/board_profile.h"
@@ -51,8 +52,16 @@ static void foryou_start(library_suggest_t kind);
 
 static void foryou_done(void *user) {
 	foryou_job_t *job = user;
+	// Put away by a tap while it waited (the library can hold it for a while
+	// during an update): the person has moved on, so nothing jumps at them now.
+	bool watched = toast_busy_showing();
 	toast_busy_end();
 	atomic_store(&foryou_busy, false);
+	if (!watched) {
+		library_suggest_free(job->paths, job->count);
+		free(job);
+		return;
+	}
 
 	if (job->kind == LIBRARY_SUGGEST_FAVOURITE) {
 		if (job->count > 0 && geniusui_available()) {
@@ -110,6 +119,7 @@ static void foryou_start(library_suggest_t kind) {
 	}
 	bool expected = false;
 	if (!atomic_compare_exchange_strong(&foryou_busy, &expected, true)) {
+		toast_plain("foryou_working"); // the last one is still being picked
 		return;
 	}
 	foryou_job_t *job = calloc(1, sizeof(*job));
@@ -118,7 +128,7 @@ static void foryou_start(library_suggest_t kind) {
 		return;
 	}
 	job->kind = kind;
-	toast_busy("foryou_working");
+	toast_busy_dismissable("foryou_working"); // a tap puts it away: never a dead screen while the library is busy
 
 	pthread_t thread;
 	pthread_attr_t attr;
@@ -291,9 +301,12 @@ typedef struct {
 
 static void trip_done(void *user) {
 	trip_job_t *job = user;
+	bool watched = toast_busy_showing(); // see foryou_done
 	toast_busy_end();
 	atomic_store(&foryou_busy, false);
-	if (job->count > 0) {
+	if (!watched) {
+		// nothing: the busy card was put away by a tap
+	} else if (job->count > 0) {
 		device_state_play_list_ordered((const char *const *)job->paths, job->count, 0);
 		player_refresh_now_playing();
 		switch_screen(player_screen);
@@ -311,7 +324,13 @@ static void *trip_worker(void *user) {
 	for (int i = 0; i < job->ndirs; i++) {
 		dirs[i] = job->dirs[i];
 	}
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
 	job->count = library_trip_suggest(job->shuffled, dirs, job->ndirs, &job->paths);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	printf("foryou: mix viagem picked %d track(s) in %ld ms%s\n", job->count,
+		   (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000),
+		   library_scan_running() ? " (library update running)" : "");
 	for (int tries = 0; !gui_post(trip_done, job); tries++) {
 		if (tries > 100) {
 			library_suggest_free(job->paths, job->count);
@@ -348,9 +367,10 @@ static void trip_play(int only) {
 	bool expected = false;
 	if (!atomic_compare_exchange_strong(&foryou_busy, &expected, true)) {
 		free(job);
+		toast_plain("foryou_working");
 		return;
 	}
-	toast_busy("foryou_working");
+	toast_busy_dismissable("foryou_working"); // a tap puts it away: never a dead screen while the library is busy
 	pthread_t thread;
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
