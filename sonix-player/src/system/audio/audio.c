@@ -2770,9 +2770,19 @@ static bool retry_track_once(const char *filepath, const char *reason) {
 	play_request_ms = log_ms();
 	audio_command = AUDIO_CMD_PLAY;
 	playback_status = AUDIO_STATUS_PLAYING;
+	// A failure in the middle of a track (a Bluetooth sink that wedged an hour
+	// into an audiobook) picks up where it was, not from the top: the replay
+	// would otherwise also overwrite the saved book position with ~0 s.
+	double resume_at = progress_current_secs;
+	if (resume_at > 2.0) {
+		seek_request = true;
+		seek_target_secs = resume_at;
+	} else {
+		resume_at = 0.0;
+	}
 	pthread_cond_signal(&audio_cond);
 	pthread_mutex_unlock(&audio_mutex);
-	fprintf(stderr, "audio[%ld]: retrying '%s' (%s)\n", log_ms(), filepath, reason);
+	fprintf(stderr, "audio[%ld]: retrying '%s' (%s) from %.1f s\n", log_ms(), filepath, reason, resume_at);
 	return true;
 }
 
