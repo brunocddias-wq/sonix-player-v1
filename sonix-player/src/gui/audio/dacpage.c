@@ -26,6 +26,7 @@ static lv_obj_t *badge_label;
 static lv_obj_t *status_label;
 static const lv_font_t *rate_font_big;
 static const lv_font_t *rate_font_small;
+static int status_dy; // status label offset under the rate
 
 // The three quick columns under the readout, as on the stock DAC screen:
 // EQ | Modo de saída | Ganho. Cada coluna tem um rótulo pequeno em cima e um
@@ -142,7 +143,7 @@ static void show_rate(const char *number, const char *unit, const char *format) 
 	// The unit and the status follow the number, whose width just changed.
 	lv_obj_update_layout(rate_label);
 	lv_obj_align_to(unit_label, rate_label, LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -8);
-	lv_obj_align_to(status_label, rate_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 0);
+	lv_obj_align_to(status_label, rate_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, status_dy);
 	if (format) {
 		lv_label_set_text(badge_label, format);
 		lv_obj_set_hidden(badge, false);
@@ -396,10 +397,10 @@ void dacpage_init(gui_config_t *cfg) {
 	lv_obj_t *hero = lv_obj_create(container);
 	lv_obj_add_style(hero, &theme_style_card, 0);
 	lv_obj_set_size(hero, lv_pct(100), LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_all(hero, compact ? 10 : 16, 0);
+	lv_obj_set_style_pad_all(hero, compact ? 6 : 16, 0);
 	lv_obj_set_style_radius(hero, compact ? 14 : 20, 0);
 	lv_obj_set_style_border_width(hero, 0, 0);
-	lv_obj_set_style_margin_top(hero, compact ? 4 : 12, 0);
+	lv_obj_set_style_margin_top(hero, compact ? 0 : 12, 0);
 	lv_obj_remove_flag(hero, LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(hero, LV_OBJ_FLAG_CLICKABLE);
 
@@ -438,18 +439,20 @@ void dacpage_init(gui_config_t *cfg) {
 	lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
 	lv_obj_add_style(status_label, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(status_label, compact ? &font_ui_14 : &font_ui_20, 0);
-	lv_obj_align_to(status_label, rate_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, compact ? 0 : 4);
+	// Digits have no descender, so on the small screen the status can ride up
+	// into the empty bottom of the big number's line.
+	status_dy = compact ? -8 : 4;
+	lv_obj_align_to(status_label, rate_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, status_dy);
 	lv_label_set_text(status_label, "");
 	status_normal_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
 
-	// EQ | Output Mode | Gain: one row of three equal columns, as on the stock
+	// EQ | Output Mode | Gain: one row of three columns, as on the stock
 	// DAC screen. Each column is a small caption over a rounded button holding
 	// the value; the active value is filled yellow, the rest dark grey.
-	// The captions sit in a box two lines tall, text at the bottom, so a long
-	// caption ("Modo de saída") wraps upwards and the three buttons stay level.
+	// The middle column is wider so its long caption ("Output Mode", "Modo de
+	// saída") stays on one line, which keeps the low-latency row on screen.
 	col_text_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
 	const lv_font_t *caption_font = compact ? &font_ui_14 : &font_ui_18;
-	int caption_box_h = 2 * lv_font_get_line_height(caption_font);
 	lv_obj_t *cols = lv_obj_create(container);
 	lv_obj_remove_style_all(cols);
 	lv_obj_set_size(cols, lv_pct(100), LV_SIZE_CONTENT);
@@ -465,32 +468,26 @@ void dacpage_init(gui_config_t *cfg) {
 		lv_obj_remove_style_all(col);
 		lv_obj_set_height(col, LV_SIZE_CONTENT);
 		lv_obj_set_width(col, 1);
-		lv_obj_set_flex_grow(col, 1);
+		lv_obj_set_flex_grow(col, i == COL_OUTPUT ? 3 : 2);
 		lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_row(col, 4, 0);
+		lv_obj_set_style_pad_row(col, compact ? 2 : 4, 0);
 		lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
 		lv_obj_add_flag(col, LV_OBJ_FLAG_CLICKABLE);
 
-		lv_obj_t *caption_box = lv_obj_create(col);
-		lv_obj_remove_style_all(caption_box);
-		lv_obj_set_size(caption_box, lv_pct(100), caption_box_h);
-		lv_obj_remove_flag(caption_box, LV_OBJ_FLAG_SCROLLABLE);
-		lv_obj_remove_flag(caption_box, LV_OBJ_FLAG_CLICKABLE);
-		lv_obj_t *caption = lv_label_create(caption_box);
+		lv_obj_t *caption = lv_label_create(col);
 		lv_obj_add_style(caption, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(caption, caption_font, 0);
 		lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
 		lv_obj_set_width(caption, lv_pct(100));
-		lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
+		lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
 		lv_label_set_text(caption, tr(col_captions[i]));
-		lv_obj_align(caption, LV_ALIGN_BOTTOM_MID, 0, 0);
 
 		lv_obj_t *btn = lv_obj_create(col);
 		lv_obj_add_style(btn, &theme_style_card_pressed, 0);
 		lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
 		col_idle_bg = lv_obj_get_style_bg_color(btn, LV_PART_MAIN);
-		lv_obj_set_size(btn, lv_pct(100), compact ? 36 : 52);
+		lv_obj_set_size(btn, lv_pct(100), compact ? 32 : 52);
 		lv_obj_set_style_radius(btn, compact ? 8 : 12, 0);
 		lv_obj_set_style_border_width(btn, 0, 0);
 		lv_obj_set_style_shadow_width(btn, 0, 0);
