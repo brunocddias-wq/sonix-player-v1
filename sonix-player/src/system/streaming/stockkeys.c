@@ -23,7 +23,7 @@
 #include "src/system/net/wifi.h"
 #include "src/system/streaming/streamkeys.h"
 
-#define DEFAULT_OTA_REPO "brunocddias-wq/sonix-player-v1"
+#define DEFAULT_OTA_REPO "brunocddias-wq/sonix-player-v1-final"
 
 // Known size of the bundled V1 1.3 split archive (2 * 18,191,074 bytes), used
 // as an initial progress bar estimate before Content-Length headers arrive.
