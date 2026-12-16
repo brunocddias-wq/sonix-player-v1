@@ -32,6 +32,7 @@
 #include "src/gui/settings/powersettings.h"
 #include "src/gui/settings/settings.h"
 #include "src/system/device/sharpen.h"
+#include "src/system/device/sysinfo.h"
 #include "src/system/device/adb.h"
 #include "src/system/device/chargemode.h"
 #include "src/system/audio/alsa-controls.h"
@@ -2671,7 +2672,16 @@ int main(int argc, char **argv) {
 	if (config_get_int("screen", "rotate_180", 0)) {
 		display_set_rotated(true);
 	}
-	// Screen sharpness, as it was left. Off by default, and off costs nothing.
+// Screen sharpness: off by default on every new version, so an update never
+	// leaves the filter on from a value left in an older config. The user can turn
+	// it on again in Settings > Appearance.
+	const char *os_ver = sysinfo_os_version();
+	const char *saved_ver = config_get("system", "sharpness_version", NULL);
+	if (!saved_ver || strcmp(saved_ver, os_ver) != 0) {
+		config_set_int("ui", "sharpness", 0);
+		config_set("system", "sharpness_version", os_ver);
+		config_save();
+	}
 	display_set_sharpness(config_get_int("ui", "sharpness", 0));
 
 	// The USB-C port, allowed to take a peripheral. Before the volume restore
