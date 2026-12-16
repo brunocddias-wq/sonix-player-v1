@@ -47,7 +47,7 @@ static gui_config_t *more_cfg;
 static bool more_audiobooks_shown;
 
 static void more_action_cb(lv_event_t *e) {
-	void (*action)(void) = (void (*)(void))lv_event_get_user_data(e);
+	void (*action)(void) = (void (*)(void))(intptr_t)lv_event_get_user_data(e);
 	if (action) {
 		action();
 	}
@@ -132,7 +132,7 @@ static bool more_tokyo_icon(const char *label, const lv_image_dsc_t **icon, them
 
 static void more_list_add_entry(const grid_entry_t *entry) {
 	lv_event_cb_t callback = entry->target ? switch_screen_cb : more_action_cb;
-	void *user_data = entry->target ? (void *)*entry->target : (void *)entry->action;
+	void *user_data = entry->target ? (void *)(intptr_t)*entry->target : (void *)(intptr_t)entry->action;
 	lv_obj_t *row = settingsrow_add(more_list, entry->label, NULL, callback, user_data);
 	const lv_image_dsc_t *icon = NULL;
 	theme_semantic_t tone;

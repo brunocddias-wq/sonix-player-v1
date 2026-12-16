@@ -180,10 +180,18 @@ static void retry_cb(lv_event_t *e) {
 static void up_cb(lv_event_t *e) {
 	(void)e;
 	if (busy() || !listing || !strcmp(folder, server.root)) return;
+	size_t len = strlen(folder);
+	if (len < 2 || folder[0] != '/') {
+		return;
+	}
 	char path[sizeof(folder)];
-	strcpy(path, folder);
-	path[strlen(path) - 1] = '\0';
-	strrchr(path, '/')[1] = '\0';
+	memcpy(path, folder, len + 1);
+	path[len - 1] = '\0';
+	char *slash = strrchr(path, '/');
+	if (!slash) {
+		return;
+	}
+	slash[1] = '\0';
 	open_folder(path);
 }
 

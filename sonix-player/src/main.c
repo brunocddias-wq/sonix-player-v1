@@ -2752,7 +2752,8 @@ int main(int argc, char **argv) {
 		.screen_off_timeout_ms = 60000,
 	};
 	// Whatever was chosen in Settings last time.
-	power_cfg.screen_off_timeout_ms = (uint32_t)config_get_int("power", "screen_off_seconds", 0) * 1000;
+	// Use a mesma padrao da UI (30 s) para boot e Settings concordarem.
+	power_cfg.screen_off_timeout_ms = (uint32_t)config_get_int("power", "screen_off_seconds", 30) * 1000;
 	power_cfg.screen_off_enabled = (power_cfg.screen_off_timeout_ms > 0);
 	// The brightness picked in Settings > Screen; -1 (not set yet) keeps
 	// the adopt-the-panel's-level behaviour above.

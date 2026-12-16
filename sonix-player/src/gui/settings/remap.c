@@ -443,7 +443,7 @@ static void build_double_dialog(gui_config_t *cfg, const hit_t *hits, int hit_co
 	lv_obj_set_style_shadow_width(done, 0, 0);
 	lv_obj_set_style_border_width(done, 0, 0);
 	lv_obj_set_style_bg_color(done, theme()->surface_pressed, 0);
-	lv_obj_add_event_cb(done, double_close_cb, LV_EVENT_CLICKED, (void *)1);
+	lv_obj_add_event_cb(done, double_close_cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
 	lv_obj_t *done_label = lv_label_create(done);
 	lv_label_set_text(done_label, tr("done"));
 	lv_obj_add_style(done_label, &theme_style_text, 0);

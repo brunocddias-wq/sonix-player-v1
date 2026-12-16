@@ -68,7 +68,7 @@ static void action_cb(lv_event_t *e) {
 		return; // a swipe, not a tap
 	}
 
-	void (*action)(void) = (void (*)(void))lv_event_get_user_data(e);
+	void (*action)(void) = (void (*)(void))(intptr_t)lv_event_get_user_data(e);
 	action();
 }
 
@@ -656,7 +656,7 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 	if (entry->target) {
 		lv_obj_add_event_cb(tile, switch_screen_cb, LV_EVENT_CLICKED, *entry->target);
 	} else if (entry->action) {
-		lv_obj_add_event_cb(tile, action_cb, LV_EVENT_CLICKED, (void *)entry->action);
+		lv_obj_add_event_cb(tile, action_cb, LV_EVENT_CLICKED, (void *)(intptr_t)entry->action);
 	} else {
 		lv_obj_add_event_cb(tile, unavailable_cb, LV_EVENT_CLICKED, (void *)entry->label);
 		lv_obj_set_style_opa(icon, LV_OPA_40, 0);
