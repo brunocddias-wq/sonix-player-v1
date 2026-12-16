@@ -19,6 +19,10 @@ lv_obj_t *dacpage_screen;
 
 static lv_obj_t *mode_switch;
 static lv_obj_t *low_latency_switch;
+static lv_obj_t *mode_po_pill;
+static lv_obj_t *mode_phone_pill;
+static lv_obj_t *gain_low_pill;
+static lv_obj_t *gain_high_pill;
 static lv_obj_t *rate_label;  // the big sample-rate number
 static lv_obj_t *unit_label;  // "kHz" beside it
 static lv_obj_t *badge;		  // PCM / DSD pill
@@ -46,6 +50,37 @@ static void refresh_charge_glyph(void) {
 	// A lightning bolt when the cable is allowed to charge, the struck-through
 	// one when it is not.
 	lv_image_set_src(charge_glyph, usbdac_charging_enabled() ? &icon_zap : &icon_zap_off);
+}
+
+// Output mode, like the stock Phone DAC screen's dropdown (PO / Phone):
+// PO is the headphone jack (this screen, the DAC mode the player already
+// has); Phone routes the same USBDAC stream to the phone Bluetooth sink.
+// Values are the pills themselves: 0 = PO, 1 = Phone.
+static void refresh_mode_pills(void) {
+	if (!mode_po_pill || !mode_phone_pill) return;
+	int m = usbdac_output_mode();
+	settingsrow_pill_active(mode_po_pill, m == USBDAC_OUTPUT_PO);
+	settingsrow_pill_active(mode_phone_pill, m == USBDAC_OUTPUT_PHONE);
+}
+
+static void refresh_gain_pills(void) {
+	if (!gain_low_pill || !gain_high_pill) return;
+	bool hi = musicsettings_high_gain();
+	settingsrow_pill_active(gain_low_pill, !hi);
+	settingsrow_pill_active(gain_high_pill, hi);
+}
+
+static void mode_pick_cb(lv_event_t *e) {
+	int v = (int)(intptr_t)lv_event_get_user_data(e);
+	usbdac_set_output_mode(v);
+	refresh_mode_pills();
+}
+
+static void gain_pick_cb(lv_event_t *e) {
+	int v = (int)(intptr_t)lv_event_get_user_data(e);
+	musicsettings_set_high_gain(v != 0);
+	refresh_gain_pills();
+	refresh_tiles();
 }
 
 static bool tile_is_on(int tile) {
@@ -117,6 +152,8 @@ static void refresh(void) {
 	usbdac_state_t st;
 	usbdac_get_state(&st);
 	refresh_tiles();
+	refresh_mode_pills();
+	refresh_gain_pills();
 
 	// The switch follows the mode rather than the finger: a start that failed
 	// must not leave the toggle sitting proudly in the on position.
@@ -440,6 +477,22 @@ void dacpage_init(gui_config_t *cfg) {
 		tile_value_label[i] = value_label;
 	}
 	refresh_tiles();
+
+	// Output mode and gain as pill groups, like the stock Phone DAC screen:
+	// PO (headphone jack) vs Phone (Bluetooth sink), and Low vs High gain.
+	// Storing the pills' int keeps the two groups symmetric with the rest of
+	// the settings pages.
+	lv_obj_t *mode_pills;
+	settingsrow_pills(container, "dac_output_mode", &mode_pills);
+	mode_po_pill = settingsrow_pill(mode_pills, "dac_mode_po", USBDAC_OUTPUT_PO, mode_pick_cb);
+	mode_phone_pill = settingsrow_pill(mode_pills, "dac_mode_phone", USBDAC_OUTPUT_PHONE, mode_pick_cb);
+	refresh_mode_pills();
+
+	lv_obj_t *gain_pills;
+	settingsrow_pills(container, "dac_gain", &gain_pills);
+	gain_low_pill = settingsrow_pill(gain_pills, "dac_gain_low", 0, gain_pick_cb);
+	gain_high_pill = settingsrow_pill(gain_pills, "dac_gain_high", 1, gain_pick_cb);
+	refresh_gain_pills();
 
 	// Smaller ALSA buffering is opt-in. It is saved across boots and can be
 	// changed while the host is streaming; the worker reopens its output PCM

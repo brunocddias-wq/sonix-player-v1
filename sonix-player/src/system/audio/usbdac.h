@@ -50,6 +50,8 @@ typedef struct {
 	int channels;
 	bool dsd;
 	bool low_latency_fallback; // ALSA refused the smaller buffer; the standard buffer is in use
+	int output_mode;		 // USBDAC_OUTPUT_PO / _PHONE in force
+	bool output_mode_changed; // set by a live switch; the worker reopens for it
 	char error[128];
 } usbdac_state_t;
 
@@ -89,6 +91,23 @@ unsigned usbdac_serial(void);
 // run, while still cutting the standard 80 ms delay nearly in half.
 bool usbdac_low_latency_enabled(void);
 void usbdac_set_low_latency(bool enabled);
+
+// ---------------------------------------------------------------------------
+// Output mode (PO / Phone), after the stock Phone DAC screen
+// ---------------------------------------------------------------------------
+//
+// PO is the headphone jack -- the behaviour above: the computer's sound
+// always lands in the wired output, whatever headset is paired. Phone sends
+// the same stream to the paired Bluetooth sink instead (the jack keeps
+// working as the fallback when no sink is connected). Persisted in config
+// as [usb] dac_output_mode (0 = PO, 1 = Phone) and applied to the external
+// output while DAC mode is on; a live change reopens the output PCM, so it
+// takes effect on the next buffer without restarting the host stream.
+#define USBDAC_OUTPUT_PO 0
+#define USBDAC_OUTPUT_PHONE 1
+
+int usbdac_output_mode(void);
+void usbdac_set_output_mode(int mode);
 
 // ---------------------------------------------------------------------------
 // Charging

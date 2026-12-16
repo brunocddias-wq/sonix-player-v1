@@ -179,6 +179,17 @@ static volatile bool external_wired_only; // see audio_external_set_wired_only()
 
 void audio_external_set_wired_only(bool on) { external_wired_only = on; }
 
+// USB DAC Output Mode override for external sources (see audio.h). PO/Phone
+// like the stock screen: 1 forces the jack, 2 forces the Bluetooth sink.
+static volatile int external_output_mode_override;
+
+void audio_external_set_output_mode(int mode) {
+	external_output_mode_override = (mode == 1 || mode == 2) ? mode : 0;
+}
+
+int audio_external_output_mode(void) { return external_output_mode_override; }
+
+
 // ---------------------------------------------------------------------------
 // 32-bit samples on the built-in card
 //
@@ -1626,6 +1637,26 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 		fprintf(stderr, "audio: external source is wired-only; '%s' skipped for the jack\n", device);
 		snprintf(device, sizeof(device), "%s", AUDIO_DEFAULT_PCM);
 		bluetooth = false;
+	}
+
+	// USB DAC Output Mode (PO/Phone). PO is the jack even when a headset is
+	// the global output; Phone is the headset even when the jack is -- but
+	// only while a sink is actually there to open. Without one, the jack
+	// takes it, which is the same guard as the bluealsa check above.
+	if (external_output_mode_override == 1 && bluetooth) {
+		fprintf(stderr, "audio: external output mode PO; '%s' skipped for the jack\n", device);
+		snprintf(device, sizeof(device), "%s", AUDIO_DEFAULT_PCM);
+		bluetooth = false;
+	} else if (external_output_mode_override == 2 && !bluetooth) {
+		char bt_pcm[sizeof(device)];
+		bluetooth_output_pcm(bt_pcm, sizeof(bt_pcm));
+		if (bt_pcm[0]) {
+			fprintf(stderr, "audio: external output mode Phone; '%s' redirected to the Bluetooth sink\n", device);
+			snprintf(device, sizeof(device), "%s", bt_pcm);
+			bluetooth = true;
+		} else {
+			fprintf(stderr, "audio: external output mode Phone; no sink, staying on the jack\n");
+		}
 	}
 
 	// Non-blocking, over Bluetooth only. It is what lets pcm_write_bluetooth()

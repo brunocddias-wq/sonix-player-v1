@@ -294,6 +294,16 @@ void audio_external_end(void);
 // stock firmware, not in whatever headset happens to be paired.
 void audio_external_set_wired_only(bool on);
 
+// USB DAC Output Mode (the USB DAC page's PO/Phone pills, after the stock
+// Phone DAC screen). It only ever steers EXTERNAL sources (USB DAC, AirPlay,
+// receivers), never local playback. 0 = no override (the global output
+// decides, subject to the wired-only rule above), 1 = force the built-in
+// jack, 2 = force the paired Bluetooth sink when one is active (jack
+// fallback when none is). Re-read at every external open, so a live switch
+// takes effect on the next (re)open.
+void audio_external_set_output_mode(int mode);
+int audio_external_output_mode(void);
+
 typedef void (*audio_pcm_tap_cb_t)(const void *buf, int frames, int sample_rate, int channels, int bits);
 void audio_set_pcm_tap_cb(audio_pcm_tap_cb_t cb);
 

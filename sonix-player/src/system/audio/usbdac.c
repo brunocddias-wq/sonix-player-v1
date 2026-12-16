@@ -137,6 +137,50 @@ static void touch(void) {
 // Read the latency preferences once, then keep the values used by the audio
 // thread behind `lock`. In particular, the DAC page can change the profile
 // while audio is arriving; the worker must not race config.c's mutable table.
+// Output mode, cached like the charging answer below: config is where the
+// choice is remembered, this is where it lives while DAC mode runs.
+static int output_mode_cache = -1;
+
+static void output_mode_apply(int mode) {
+	if (mode == USBDAC_OUTPUT_PHONE) {
+		// Phone: the paired Bluetooth sink takes the computer's sound.
+		audio_external_set_wired_only(false);
+		audio_external_set_output_mode(2);
+	} else {
+		// PO: the jack, as DAC mode always behaved.
+		audio_external_set_wired_only(true);
+		audio_external_set_output_mode(1);
+	}
+}
+
+int usbdac_output_mode(void) {
+	if (output_mode_cache < 0) {
+		output_mode_cache = config_get_int("usb", "dac_output_mode", USBDAC_OUTPUT_PO) == USBDAC_OUTPUT_PHONE
+								? USBDAC_OUTPUT_PHONE
+								: USBDAC_OUTPUT_PO;
+	}
+	return output_mode_cache;
+}
+
+void usbdac_set_output_mode(int mode) {
+	mode = mode == USBDAC_OUTPUT_PHONE ? USBDAC_OUTPUT_PHONE : USBDAC_OUTPUT_PO;
+	output_mode_cache = mode;
+	config_set_int("usb", "dac_output_mode", mode);
+	config_save();
+	if (usbdac_is_active()) {
+		output_mode_apply(mode);
+		// Reopen on the next block: bump the serial so the page redraws, and
+		// force the worker's reopen by marking the open params stale through
+		// the same path a latency change uses -- it compares requested_buffer_ms
+		// every block; output mode rides along via a generation counter.
+		pthread_mutex_lock(&lock);
+		state.output_mode_changed = true;
+		state.output_mode = mode;
+		touch();
+		pthread_mutex_unlock(&lock);
+	}
+}
+
 static bool latency_settings_loaded;
 static bool low_latency_enabled;
 static bool output_ms_override_present;
@@ -585,9 +629,10 @@ static bool open_output_pcm(int sample_rate, int bits, bool dsd, bool low_latenc
 							int *active_buffer_ms, bool *low_latency_fallback) {
 	int active_ms = requested_buffer_ms;
 	bool fallback = false;
-	// The computer's sound goes to the wired headphones, as on the stock
-	// firmware, even with a Bluetooth headset connected.
-	audio_external_set_wired_only(true);
+	// Where the computer's sound goes is the Output Mode's business now
+	// (PO = jack, Phone = paired sink); re-apply the persisted choice at
+	// every open so a live switch lands here.
+	output_mode_apply(usbdac_output_mode());
 	bool opened = audio_external_begin_latency(sample_rate, 2, dsd ? 32 : bits, active_ms);
 	if (!opened && low_latency && requested_buffer_ms < OUTPUT_MS_DEFAULT) {
 		// Some kernel/codec combinations cannot run with the smaller buffer.
@@ -696,7 +741,17 @@ static void *audio_main(void *arg) {
 			buffer_size = want;
 		}
 
-		if (!output_open || fmt.rate != open_rate || bits != open_bits || requested_buffer_ms != open_buffer_ms) {
+		bool mode_changed = false;
+		{
+			pthread_mutex_lock(&lock);
+			mode_changed = state.output_mode_changed;
+			if (mode_changed) {
+				state.output_mode_changed = false;
+			}
+			pthread_mutex_unlock(&lock);
+		}
+		if (!output_open || fmt.rate != open_rate || bits != open_bits || requested_buffer_ms != open_buffer_ms ||
+			mode_changed) {
 			// Run PCM teardown and open at normal priority so we do not preempt
 			// the kernel's aic_work kworker (stop_work / start_work) or the UI
 			// while switching buffers live on a single core.
@@ -780,6 +835,7 @@ static void *audio_main(void *arg) {
 		audio_external_end();
 	}
 	audio_external_set_wired_only(false);
+	audio_external_set_output_mode(0);
 	free(buffer);
 
 	pthread_mutex_lock(&lock);
@@ -816,6 +872,7 @@ static void *start_main(void *arg) {
 	}
 
 	apply_charging();
+	output_mode_apply(usbdac_output_mode());
 
 	running = true;
 	if (!wait_for_node()) {
