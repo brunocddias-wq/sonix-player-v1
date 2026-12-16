@@ -236,6 +236,15 @@ static int output_ms_for_mode(bool *low_latency_out) {
 	long ms = output_ms_override_present ? output_ms_override
 										 : (low_latency ? OUTPUT_MS_LOW_LATENCY : OUTPUT_MS_DEFAULT);
 	pthread_mutex_unlock(&lock);
+
+	// PO (jack/fio): o low latency de 46 ms underruns no AIC do V1 com o
+	// fone com fio e o áudio sai estourado. Força o buffer padrão de 80 ms
+	// no modo PO, deixando os 46 ms só para Phone/Bluetooth.
+	if (usbdac_output_mode() == USBDAC_OUTPUT_PO) {
+		ms = OUTPUT_MS_DEFAULT;
+		low_latency = false;
+	}
+
 	if (low_latency_out) {
 		*low_latency_out = low_latency;
 	}
