@@ -19,8 +19,6 @@ lv_obj_t *dacpage_screen;
 
 static lv_obj_t *mode_switch;
 static lv_obj_t *low_latency_switch;
-static lv_obj_t *mode_po_pill;
-static lv_obj_t *mode_phone_pill;
 static lv_obj_t *rate_label;  // the big sample-rate number
 static lv_obj_t *unit_label;  // "kHz" beside it
 static lv_obj_t *badge;		  // PCM / DSD pill
@@ -29,19 +27,22 @@ static lv_obj_t *status_label;
 static const lv_font_t *rate_font_big;
 static const lv_font_t *rate_font_small;
 
-// The three quick tiles under the readout, as on the stock DAC screen.
-enum { TILE_EQ, TILE_PEQ, TILE_GAIN, TILE_COUNT };
-static lv_obj_t *tile_value[TILE_COUNT];
-static lv_obj_t *tile_value_label[TILE_COUNT];
-static lv_color_t tile_text_color;
+// The three quick columns under the readout, as on the stock DAC screen:
+// EQ | Modo de saída | Ganho. Cada coluna tem um rótulo pequeno em cima e um
+// botão retangular embaixo com o valor atual.
+enum { COL_EQ, COL_OUTPUT, COL_GAIN, COL_COUNT };
+static lv_obj_t *col_btn[COL_COUNT];
+static lv_obj_t *col_value[COL_COUNT];
+static int col_drawn[COL_COUNT]; // last value index drawn, -1 = not drawn yet
 static lv_obj_t *charge_btn;
 static lv_obj_t *charge_glyph;
 static lv_timer_t *poll_timer;
 static unsigned last_serial = (unsigned)-1;
 static int last_host = -1; // usbdac_host_connected() at the last redraw, -1 when the mode is off
 static lv_color_t status_normal_color; // the theme's colour, captured at build time
+static lv_color_t col_text_color;      // inactive column text, captured at build time
 
-static void refresh_tiles(void);
+static void refresh_columns(void);
 
 static void refresh_charge_glyph(void) {
 	if (!charge_glyph) {
@@ -52,78 +53,85 @@ static void refresh_charge_glyph(void) {
 	lv_image_set_src(charge_glyph, usbdac_charging_enabled() ? &icon_zap : &icon_zap_off);
 }
 
-// Output mode, like the stock Phone DAC screen's dropdown (PO / Phone):
-// PO is the headphone jack (this screen, the DAC mode the player already
-// has); Phone routes the same USBDAC stream to the phone Bluetooth sink.
-// Values are the pills themselves: 0 = PO, 1 = Phone.
-static void refresh_mode_pills(void) {
-	if (!mode_po_pill || !mode_phone_pill) return;
-	int m = usbdac_output_mode();
-	settingsrow_pill_active(mode_po_pill, m == USBDAC_OUTPUT_PO);
-	settingsrow_pill_active(mode_phone_pill, m == USBDAC_OUTPUT_PHONE);
-}
-
-static void mode_pick_cb(lv_event_t *e) {
-	int v = (int)(intptr_t)lv_event_get_user_data(e);
-	usbdac_set_output_mode(v);
-	refresh_mode_pills();
-}
-
-static bool tile_is_on(int tile) {
-	switch (tile) {
-	case TILE_EQ:
-		return eq_get_enabled();
-	case TILE_PEQ:
-		return peq_get_enabled();
-	default:
-		return musicsettings_high_gain();
-	}
-}
-
-// What each tile last showed, -1 = not drawn yet. The poll below asks every
-// half second; redrawing unchanged tiles that often costs a render on the
+// Value index for each column. -1 = not drawn yet. The poll below asks every
+// half second; redrawing unchanged columns that often costs a render on the
 // single core, which in low-latency DAC mode (46 ms buffer) is enough to
 // delay the AIC worker and crackle the wired output.
-static int tile_drawn[TILE_COUNT] = {-1, -1, -1};
+static int col_drawn[COL_COUNT] = {-1, -1, -1};
 
-static void refresh_tiles(void) {
-	for (int i = 0; i < TILE_COUNT; i++) {
-		if (!tile_value[i]) {
+// EQ column: when PEQ is on the column reads "PEQ"; otherwise it shows EQ's
+// own On/Off. Tapping toggles PEQ first (turning it off), then EQ.
+static int eq_column_value(void) {
+	if (peq_get_enabled()) {
+		return 2; // PEQ
+	}
+	return eq_get_enabled() ? 1 : 0; // On / Off
+}
+
+static int output_column_value(void) {
+	return usbdac_output_mode() == USBDAC_OUTPUT_PO ? 0 : 1; // PO / Phone
+}
+
+static int gain_column_value(void) {
+	return musicsettings_high_gain() ? 1 : 0; // High / Low
+}
+
+static const char *column_key(int col, int value) {
+	switch (col) {
+	case COL_EQ:
+		switch (value) {
+		case 2: return "peq";
+		case 1: return "dac_val_on";
+		default: return "dac_val_off";
+		}
+	case COL_OUTPUT:
+		return value == 0 ? "dac_mode_po" : "dac_mode_phone";
+	default: // COL_GAIN
+		return value == 0 ? "dac_gain_low" : "dac_gain_high";
+	}
+}
+
+static void refresh_columns(void) {
+	int values[COL_COUNT] = {eq_column_value(), output_column_value(), gain_column_value()};
+	for (int i = 0; i < COL_COUNT; i++) {
+		if (!col_btn[i]) {
 			continue;
 		}
-		bool on = tile_is_on(i);
-		if (tile_drawn[i] == (int)on) {
+		if (col_drawn[i] == values[i]) {
 			continue;
 		}
-		tile_drawn[i] = on;
-		const char *key = i == TILE_GAIN ? (on ? "dac_gain_high" : "dac_gain_low") : (on ? "dac_val_on" : "dac_val_off");
-		lv_label_set_text(tile_value_label[i], tr(key));
-		lv_obj_remove_style(tile_value[i], &theme_style_accent_bg, 0);
-		lv_obj_remove_style(tile_value[i], &theme_style_card_pressed, 0);
-		if (on) {
-			lv_obj_add_style(tile_value[i], &theme_style_accent_bg, 0);
-			lv_obj_set_style_text_color(tile_value_label[i], theme_on_accent(), 0);
+		col_drawn[i] = values[i];
+		lv_label_set_text(col_value[i], tr(column_key(i, values[i])));
+		lv_obj_remove_style(col_btn[i], &theme_style_accent_bg, 0);
+		lv_obj_remove_style(col_btn[i], &theme_style_card_pressed, 0);
+		if (values[i] != 0) {
+			lv_obj_add_style(col_btn[i], &theme_style_accent_bg, 0);
+			lv_obj_set_style_text_color(col_value[i], theme_on_accent(), 0);
 		} else {
-			lv_obj_add_style(tile_value[i], &theme_style_card_pressed, 0);
-			lv_obj_set_style_text_color(tile_value_label[i], tile_text_color, 0);
+			lv_obj_add_style(col_btn[i], &theme_style_card_pressed, 0);
+			lv_obj_set_style_text_color(col_value[i], col_text_color, 0);
 		}
 	}
 }
 
-static void tile_cb(lv_event_t *e) {
-	int tile = (int)(intptr_t)lv_event_get_user_data(e);
-	switch (tile) {
-	case TILE_EQ:
-		eq_set_enabled(!eq_get_enabled());
+static void column_cb(lv_event_t *e) {
+	int col = (int)(intptr_t)lv_event_get_user_data(e);
+	switch (col) {
+	case COL_EQ:
+		if (peq_get_enabled()) {
+			peq_set_enabled(false);
+		} else {
+			eq_set_enabled(!eq_get_enabled());
+		}
 		break;
-	case TILE_PEQ:
-		peq_set_enabled(!peq_get_enabled());
+	case COL_OUTPUT:
+		usbdac_set_output_mode(output_column_value() == 0 ? USBDAC_OUTPUT_PHONE : USBDAC_OUTPUT_PO);
 		break;
-	default:
+	default: // COL_GAIN
 		musicsettings_set_high_gain(!musicsettings_high_gain());
 		break;
 	}
-	refresh_tiles();
+	refresh_columns();
 }
 
 // The readout: the rate in large type, its unit beside it, the PCM/DSD pill.
@@ -147,8 +155,7 @@ static void show_rate(const char *number, const char *unit, const char *format) 
 static void refresh(void) {
 	usbdac_state_t st;
 	usbdac_get_state(&st);
-	refresh_tiles();
-	refresh_mode_pills();
+	refresh_columns();
 
 	// The switch follows the mode rather than the finger: a start that failed
 	// must not leave the toggle sitting proudly in the on position.
@@ -215,7 +222,7 @@ static void poll_cb(lv_timer_t *timer) {
 		return;
 	}
 	// EQ, PEQ and gain can also change from the control centre.
-	refresh_tiles();
+	refresh_columns();
 	unsigned now = usbdac_serial();
 	// The cable going in or out does not touch the DAC state, so watch the
 	// controller too while the mode is on.
@@ -435,61 +442,50 @@ void dacpage_init(gui_config_t *cfg) {
 	lv_label_set_text(status_label, "");
 	status_normal_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
 
-	// EQ, PEQ and gain, one tap each, as on the stock DAC screen.
-	lv_obj_t *tiles = lv_obj_create(container);
-	lv_obj_remove_style_all(tiles);
-	lv_obj_set_size(tiles, lv_pct(100), LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(tiles, LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_column(tiles, compact ? 6 : 10, 0);
-	lv_obj_set_style_margin_top(tiles, compact ? 2 : 8, 0);
-	lv_obj_remove_flag(tiles, LV_OBJ_FLAG_SCROLLABLE);
-	static const char *const captions[TILE_COUNT] = {"dac_tile_eq", "dac_tile_peq", "dac_tile_gain"};
-	lv_obj_t *probe = lv_label_create(tiles);
-	lv_obj_add_style(probe, &theme_style_text, 0);
-	tile_text_color = lv_obj_get_style_text_color(probe, LV_PART_MAIN);
-	lv_obj_delete(probe);
-	for (int i = 0; i < TILE_COUNT; i++) {
-		lv_obj_t *tile = lv_obj_create(tiles);
-		lv_obj_remove_style_all(tile);
-		lv_obj_set_height(tile, LV_SIZE_CONTENT);
-		lv_obj_set_flex_grow(tile, 1);
-		lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
-		lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_row(tile, 2, 0);
-		lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
-		lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
-		lv_obj_add_event_cb(tile, tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+	// EQ | Modo de saída | Ganho: uma única fileira de três colunas, como
+	// na tela de DAC do firmware original. Cada coluna tem um rótulo
+	// pequeno em cima e um botão retangular embaixo com o valor atual.
+	col_text_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
+	lv_obj_t *cols = lv_obj_create(container);
+	lv_obj_remove_style_all(cols);
+	lv_obj_set_size(cols, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(cols, LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_column(cols, compact ? 6 : 10, 0);
+	lv_obj_set_style_margin_top(cols, compact ? 2 : 8, 0);
+	lv_obj_remove_flag(cols, LV_OBJ_FLAG_SCROLLABLE);
+	static const char *const col_captions[COL_COUNT] = {"dac_tile_eq", "dac_output_mode", "dac_tile_gain"};
+	for (int i = 0; i < COL_COUNT; i++) {
+		lv_obj_t *col = lv_obj_create(cols);
+		lv_obj_remove_style_all(col);
+		lv_obj_set_size(col, lv_pct(100 / COL_COUNT), LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_row(col, 2, 0);
+		lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
 
-		lv_obj_t *caption = lv_label_create(tile);
+		lv_obj_t *caption = lv_label_create(col);
 		lv_obj_add_style(caption, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(caption, compact ? &font_ui_14 : &font_ui_18, 0);
-		lv_label_set_text(caption, tr(captions[i]));
+		lv_label_set_text(caption, tr(col_captions[i]));
 
-		lv_obj_t *value = lv_obj_create(tile);
-		lv_obj_set_size(value, lv_pct(100), compact ? 34 : 48);
-		lv_obj_set_style_radius(value, compact ? 10 : 14, 0);
-		lv_obj_set_style_border_width(value, 0, 0);
-		lv_obj_set_style_pad_all(value, 0, 0);
-		lv_obj_remove_flag(value, LV_OBJ_FLAG_SCROLLABLE);
-		lv_obj_remove_flag(value, LV_OBJ_FLAG_CLICKABLE); // the tile takes the press
-		tile_value[i] = value;
-		lv_obj_t *value_label = lv_label_create(value);
-		lv_obj_set_style_text_font(value_label, compact ? &font_ui_18 : &font_ui_24_bold, 0);
-		lv_obj_center(value_label);
-		tile_value_label[i] = value_label;
-		tile_drawn[i] = -1;
+		lv_obj_t *btn = lv_btn_create(col);
+		lv_obj_set_size(btn, lv_pct(70), compact ? 34 : 48);
+		lv_obj_center(btn);
+		lv_obj_set_style_radius(btn, compact ? 10 : 14, 0);
+		lv_obj_set_style_border_width(btn, 0, 0);
+		lv_obj_set_style_pad_all(btn, 0, 0);
+		lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICKABLE); // the column takes the press
+		col_btn[i] = btn;
+		lv_obj_add_event_cb(col, column_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+		lv_obj_t *value = lv_label_create(btn);
+		lv_obj_set_style_text_font(value, compact ? &font_ui_18 : &font_ui_24_bold, 0);
+		lv_obj_center(value);
+		col_value[i] = value;
+		col_drawn[i] = -1;
 	}
-	refresh_tiles();
-
-	// Output mode and gain as pill groups, like the stock Phone DAC screen:
-	// PO (headphone jack) vs Phone (Bluetooth sink), and Low vs High gain.
-	// Storing the pills' int keeps the two groups symmetric with the rest of
-	// the settings pages.
-	lv_obj_t *mode_pills;
-	settingsrow_pills(container, "dac_output_mode", &mode_pills);
-	mode_po_pill = settingsrow_pill(mode_pills, "dac_mode_po", USBDAC_OUTPUT_PO, mode_pick_cb);
-	mode_phone_pill = settingsrow_pill(mode_pills, "dac_mode_phone", USBDAC_OUTPUT_PHONE, mode_pick_cb);
-	refresh_mode_pills();
+	refresh_columns();
 
 	// Smaller ALSA buffering is opt-in. It is saved across boots and can be
 	// changed while the host is streaming; the worker reopens its output PCM
