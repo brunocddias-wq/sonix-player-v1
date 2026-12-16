@@ -224,6 +224,26 @@ bool audiobook_duration_per_chapter(void) { return config_get_int("audiobook", "
 
 void audiobook_set_duration_per_chapter(bool on) { config_set_int("audiobook", "duration_chapter", on ? 1 : 0); }
 
+int audiobook_duration_mode(void) {
+	if (config_get_int("audiobook", "duration_block", 0) != 0) {
+		return AUDIOBOOK_DURATION_BLOCK;
+	}
+	return audiobook_duration_per_chapter() ? AUDIOBOOK_DURATION_CHAPTER : AUDIOBOOK_DURATION_TOTAL;
+}
+
+void audiobook_set_duration_mode(int mode) {
+	config_set_int("audiobook", "duration_block", mode == AUDIOBOOK_DURATION_BLOCK ? 1 : 0);
+	config_set_int("audiobook", "duration_chapter", mode == AUDIOBOOK_DURATION_CHAPTER ? 1 : 0);
+}
+
+int audiobook_duration_view(void) {
+	int mode = audiobook_duration_mode();
+	if (mode == AUDIOBOOK_DURATION_CHAPTER && audiobook_chapter_count() <= 0) {
+		return AUDIOBOOK_DURATION_BLOCK;
+	}
+	return mode;
+}
+
 static bool rewind_suppressed;
 
 void audiobook_suppress_rewind_once(void) { rewind_suppressed = true; }

@@ -1135,7 +1135,11 @@ static void update_queue_position(void) {
 	bool worth_saying = (layout_sticker_now ? count >= 1 : count > 1) && index >= 0 && !audiobook_mode && !dlna_owns_playback();
 
 	if (!worth_saying) {
-		lv_label_set_text(queue_position_label, "");
+		// In audiobook mode the middle says how much of the book is left
+		// (set_progress_label); this poll must not blank it again.
+		if (!audiobook_mode) {
+			lv_label_set_text(queue_position_label, "");
+		}
 		aam_strip_fit(); // the room it has given back is the names' again
 		sticker_pills_sync();
 		return;
@@ -1152,7 +1156,29 @@ static void update_queue_position(void) {
 static void view_update(double position, double total) {
 	view_start = 0;
 	view_length = total > 0 ? total : 0;
-	if (view_length <= 0 || !audiobook_mode || !audiobook_has_chapters || !audiobook_duration_per_chapter()) {
+	if (view_length <= 0 || !audiobook_mode) {
+		return;
+	}
+	// A book with no chapter marks gets virtual chapters of thirty minutes:
+	// the bar stands for the block being listened to, so a tap on it -- in a
+	// pocket, without looking -- lands within that block, never hours away.
+	if (audiobook_duration_view() == AUDIOBOOK_DURATION_BLOCK && !audiobook_has_chapters) {
+		double block = (double)AUDIOBOOK_BLOCK_SECONDS;
+		double start = position > 0 ? (double)(long long)(position / block) * block : 0;
+		if (start < 0 || start >= total) {
+			start = 0;
+		}
+		double end = start + block;
+		if (end > total) {
+			end = total; // the last block ends where the file does
+		}
+		if (end - start >= 1.0) {
+			view_start = start;
+			view_length = end - start;
+		}
+		return;
+	}
+	if (!audiobook_has_chapters || audiobook_duration_view() != AUDIOBOOK_DURATION_CHAPTER) {
 		return;
 	}
 	int index = audiobook_chapter_at(position);
@@ -1208,6 +1234,22 @@ static void set_progress_label(double current_secs, double total_secs) {
 
 	formatDoubleSeconds(view_length, progress_label_text, sizeof(progress_label_text));
 	lv_label_set_text(remaining_label, progress_label_text);
+
+	// Audible makes the same promise: what the bar stands for is one thing,
+	// and how much of the book is left is another, kept in sight the whole
+	// time. The middle of the clocks says it in this mode -- "-h:mm:ss left
+	// in book", at the speed in force, so it is the listening time, not the
+	// file time -- against the queue position the middle carries for music.
+	if (audiobook_mode && queue_position_label) {
+		double left = total_secs - current_secs;
+		if (left < 0) {
+			left = 0;
+		}
+		left = left / audiobook_speed();
+		char left_text[40];
+		formatDoubleSeconds(left, left_text, sizeof(left_text));
+		lv_label_set_text_fmt(queue_position_label, "-%s", left_text);
+	}
 
 	// Written from here because this is the one place that runs on every poll
 	// and on every track change, which is exactly when the answer can move.

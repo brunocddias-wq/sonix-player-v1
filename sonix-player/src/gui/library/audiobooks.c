@@ -1801,6 +1801,7 @@ static lv_obj_t *make_pill(lv_obj_t *parent, const char *text, int value, lv_eve
 static lv_obj_t *stop_chapter_switch;
 static lv_obj_t *duration_total_pill;
 static lv_obj_t *duration_chapter_pill;
+static lv_obj_t *duration_block_pill;
 static settingsrow_duration_t sleep_row;
 static toggle_pills_t rewind_card;
 static lv_obj_t *rewind_pill[REWIND_CHOICES];
@@ -1811,9 +1812,10 @@ static void refresh_settings_page(void) {
 		return;
 	}
 
-	bool per_chapter = audiobook_duration_per_chapter();
-	settingsrow_pill_active(duration_total_pill, !per_chapter);
-	settingsrow_pill_active(duration_chapter_pill, per_chapter);
+	int duration_mode = audiobook_duration_mode();
+	settingsrow_pill_active(duration_total_pill, duration_mode == AUDIOBOOK_DURATION_TOTAL);
+	settingsrow_pill_active(duration_chapter_pill, duration_mode == AUDIOBOOK_DURATION_CHAPTER);
+	settingsrow_pill_active(duration_block_pill, duration_mode == AUDIOBOOK_DURATION_BLOCK);
 
 	if (audiobook_stop_at_chapter_end()) {
 		lv_obj_add_state(stop_chapter_switch, LV_STATE_CHECKED);
@@ -1845,7 +1847,7 @@ static void duration_pick_cb(lv_event_t *e) {
 	if (switcher_back_drag_active()) {
 		return;
 	}
-	audiobook_set_duration_per_chapter(lv_event_get_user_data(e) != NULL);
+	audiobook_set_duration_mode((int)(intptr_t)lv_event_get_user_data(e));
 	config_save();
 	refresh_settings_page();
 }
@@ -1891,8 +1893,11 @@ static void build_settings_page(gui_config_t *cfg) {
 	// chapter being listened to. Only a book with chapter marks is affected.
 	lv_obj_t *duration_pills;
 	settingsrow_pills(container, "audiobook_show_duration", &duration_pills);
-	duration_total_pill = settingsrow_pill(duration_pills, "audiobook_duration_total", 0, duration_pick_cb);
-	duration_chapter_pill = settingsrow_pill(duration_pills, "audiobook_duration_chapter", 1, duration_pick_cb);
+	duration_total_pill = settingsrow_pill(duration_pills, "audiobook_duration_total", (void *)(intptr_t)AUDIOBOOK_DURATION_TOTAL, duration_pick_cb);
+	duration_chapter_pill = settingsrow_pill(duration_pills, "audiobook_duration_chapter", (void *)(intptr_t)AUDIOBOOK_DURATION_CHAPTER, duration_pick_cb);
+	// Thirty-minute blocks, for the book with no marks: the bar stands for
+	// the block being heard, so a stray tap cannot land hours away.
+	duration_block_pill = settingsrow_pill(duration_pills, "audiobook_duration_block", (void *)(intptr_t)AUDIOBOOK_DURATION_BLOCK, duration_pick_cb);
 
 	settingsrow_toggle(container, "audiobook_stop_at_end_of_chapter", &stop_chapter_switch, stop_chapter_cb);
 
