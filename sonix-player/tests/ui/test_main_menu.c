@@ -57,6 +57,11 @@
 lv_obj_t *stats_screen;
 void stats_refresh(void) {}
 
+// Screen sharpness lives in main.c, which this test does not link.
+static int test_sharpness;
+int display_get_sharpness(void) { return test_sharpness; }
+void display_set_sharpness(int level) { test_sharpness = level; }
+
 static void check_custom_theme(void) {
 	char root[] = "/tmp/sonix-theme-XXXXXX";
 	assert(mkdtemp(root));

@@ -24,6 +24,9 @@ uint16_t *webemu_capture_frame(int *out_w, int *out_h);
 /* 180-degree software rotation mirroring the V1 Rotate screen setting. */
 void webemu_set_rotated(bool rotated);
 
+/* Screen sharpness 0..3, the same filter the V1 applies (see sharpen.h). */
+void webemu_set_sharpness(int level);
+
 /* Polled on the LVGL thread to execute pending UI-thread actions (e.g. shot). */
 bool webemu_take_screenshot_request(void);
 bool webemu_quit_requested(void);

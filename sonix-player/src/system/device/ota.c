@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "src/system/core/json.h"
+#include "src/system/core/md5.h"
 #include "src/system/core/sha256.h"
 #include "src/system/core/utils.h"
 #include "src/system/device/firmware.h"
@@ -266,6 +267,213 @@ static ota_result_t pick_release(const json_doc_t *doc) {
 	return OTA_OK;
 }
 
+// ---------------------------------------------------------------------------
+// the web route, when the API refuses
+//
+// The API answers anonymous clients 60 times an hour per public address. On a
+// network where many people share one address -- an office, a school, a phone
+// carrier's NAT -- that allowance is gone within minutes of every reset, and
+// the API answers 403 for everyone behind it. The player would then never see
+// an update at all.
+//
+// The ordinary github.com pages are not counted against that limit, and they
+// say everything needed:
+//
+//   /releases/latest                 redirects to /releases/tag/<tag> of the
+//                                    release marked Latest -- never a draft or
+//                                    a prerelease -- and its page carries the
+//                                    notes;
+//   /releases/download/<tag>/<file>  redirects to the file itself, whose
+//                                    Content-Length is the exact size;
+//   <stem>_md5.txt                   the MD5 the CI publishes beside the image,
+//                                    so the download can still be checked.
+// ---------------------------------------------------------------------------
+
+#define WEB_PAGE_LIMIT (384 * 1024)
+
+// The release notes from the release page, HTML turned
+// back into the plain lines render_notes() understands.
+static void web_notes(const char *page, char *out, size_t out_size) {
+	out[0] = '\0';
+	const char *p = strstr(page, "class=\"markdown-body");
+	if (!p || !(p = strchr(p, '>'))) {
+		return;
+	}
+	p++;
+	const char *end = strstr(p, "</div>");
+	if (!end) {
+		return;
+	}
+
+	size_t o = 0;
+	bool line_start = true;
+	while (p < end && o + 4 < out_size) {
+		if (*p == '<') {
+			const char *close = memchr(p, '>', (size_t)(end - p));
+			if (!close) {
+				break;
+			}
+			bool closing = p[1] == '/';
+			const char *name = p + (closing ? 2 : 1);
+			if (strncasecmp(name, "li", 2) == 0 && !closing) {
+				if (!line_start) {
+					out[o++] = '\n';
+				}
+				out[o++] = '-';
+				out[o++] = ' ';
+				line_start = false;
+			} else if ((strncasecmp(name, "br", 2) == 0) ||
+					   (closing && (strncasecmp(name, "p", 1) == 0 || strncasecmp(name, "li", 2) == 0 ||
+									(name[0] == 'h' && isdigit((unsigned char)name[1]))))) {
+				if (!line_start) {
+					out[o++] = '\n';
+					line_start = true;
+				}
+			}
+			p = close + 1;
+			continue;
+		}
+		if (*p == '\n' || *p == '\r') {
+			p++;
+			continue;
+		}
+		if (*p == '&') {
+			static const struct {
+				const char *ent;
+				char ch;
+			} ENTS[] = {{"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&#39;", '\''}, {"&nbsp;", ' '}};
+			bool done = false;
+			for (size_t i = 0; i < sizeof(ENTS) / sizeof(ENTS[0]); i++) {
+				size_t n = strlen(ENTS[i].ent);
+				if (strncmp(p, ENTS[i].ent, n) == 0) {
+					out[o++] = ENTS[i].ch;
+					p += n;
+					done = true;
+					break;
+				}
+			}
+			if (done) {
+				line_start = false;
+				continue;
+			}
+		}
+		out[o++] = *p++;
+		line_start = false;
+	}
+	while (o > 0 && (out[o - 1] == '\n' || out[o - 1] == ' ')) {
+		o--;
+	}
+	out[o] = '\0';
+}
+
+// The exact size of `url` and that it is there, without downloading it: the
+// redirect is followed and the response headers read, the body left unread.
+static long web_probe_size(const char *url) {
+	http_stream_t st;
+	memset(&st, 0, sizeof(st));
+	st.fd = -1;
+	int status = 0;
+	http_stream_options_t opt = {.no_icy = true, .status_out = &status};
+	if (!http_stream_open_ex(&st, url, LIST_TIMEOUT_SECS, &opt)) {
+		printf("ota: %s not reachable (status %d)\n", url, status);
+		return 0;
+	}
+	long size = st.content_length;
+	http_stream_close(&st);
+	return size;
+}
+
+static ota_result_t web_check(void) {
+	char url[256];
+	snprintf(url, sizeof(url), "https://github.com/%s/releases/latest", repo);
+	printf("ota: trying the web route, %s\n", url);
+
+	char *page = NULL;
+	size_t page_len = 0;
+	if (!http_get(url, &page, &page_len, WEB_PAGE_LIMIT, LIST_TIMEOUT_SECS)) {
+		const char *why = http_last_error();
+		printf("ota: release page not fetched%s%s\n", why ? ": " : "", why ? why : "");
+		return OTA_CHECK_FAILED;
+	}
+	if (cancelled()) {
+		free(page);
+		return OTA_CANCELLED;
+	}
+
+	// Copied at once: the next request on this thread overwrites it.
+	const char *final = http_last_final_url();
+	const char *t = final ? strstr(final, "/releases/tag/") : NULL;
+	if (!t) {
+		// No release marked Latest: /releases/latest lands on the list itself.
+		printf("ota: no latest release (%s)\n", final ? final : "no final URL");
+		free(page);
+		return OTA_UP_TO_DATE;
+	}
+	t += strlen("/releases/tag/");
+	char tag[32];
+	size_t n = strcspn(t, "?#/");
+	if (n == 0 || n >= sizeof(tag)) {
+		free(page);
+		return OTA_CHECK_FAILED;
+	}
+	memcpy(tag, t, n);
+	tag[n] = '\0';
+
+	long installed[VERSION_PARTS], version[VERSION_PARTS];
+	if (!parse_version(ota_installed_version(), installed)) {
+		memset(installed, 0, sizeof(installed));
+	}
+	if (!parse_version(tag, version)) {
+		printf("ota: latest tag '%s' is not a version\n", tag);
+		free(page);
+		return OTA_CHECK_FAILED;
+	}
+	if (version_cmp(version, installed) <= 0) {
+		printf("ota: latest is %s, installed '%s': up to date\n", tag, ota_installed_version());
+		free(page);
+		return OTA_UP_TO_DATE;
+	}
+
+	memset(&release, 0, sizeof(release));
+	snprintf(release.tag, sizeof(release.tag), "%s", tag);
+	snprintf(release.name, sizeof(release.name), "Sonix %s", tag);
+	web_notes(page, release.notes, sizeof(release.notes));
+	free(page);
+
+	snprintf(release.url, sizeof(release.url), "https://github.com/%s/releases/download/%s/%s.upt", repo, tag, stem);
+	release.size = web_probe_size(release.url);
+	if (cancelled()) {
+		return OTA_CANCELLED;
+	}
+	if (release.size <= 0) {
+		// The release is out but the CI has not attached the image yet.
+		printf("ota: %s has no %s.upt yet\n", tag, stem);
+		return OTA_UP_TO_DATE;
+	}
+
+	char md5_url[256];
+	snprintf(md5_url, sizeof(md5_url), "https://github.com/%s/releases/download/%s/%s_md5.txt", repo, tag, stem);
+	char *md5_text = NULL;
+	if (http_get(md5_url, &md5_text, NULL, 4096, LIST_TIMEOUT_SECS)) {
+		size_t hex = 0;
+		while (hex < 32 && isxdigit((unsigned char)md5_text[hex])) {
+			hex++;
+		}
+		if (hex == 32) {
+			for (int i = 0; i < 32; i++) {
+				release.md5[i] = (char)tolower((unsigned char)md5_text[i]);
+			}
+			release.md5[32] = '\0';
+		}
+		free(md5_text);
+	}
+
+	release_valid = true;
+	printf("ota: %s available by the web route, %ld bytes, md5 %s\n", release.tag, release.size,
+		   release.md5[0] ? release.md5 : "not published");
+	return OTA_OK;
+}
+
 static ota_result_t do_check(void) {
 	wifi_status_t wifi;
 	wifi_get_status(&wifi);
@@ -286,7 +494,8 @@ static ota_result_t do_check(void) {
 	if (!http_get_ex(url, API_HEADERS, false, &body, &body_len, LIST_LIMIT, LIST_TIMEOUT_SECS, &status)) {
 		const char *why = http_last_error();
 		printf("ota: release list not fetched (status %d%s%s)\n", status, why ? ", " : "", why ? why : "");
-		return OTA_CHECK_FAILED;
+		// 403 is the anonymous rate limit spent on a shared address.
+		return cancelled() ? OTA_CANCELLED : web_check();
 	}
 	if (cancelled()) {
 		free(body);
@@ -302,6 +511,9 @@ static ota_result_t do_check(void) {
 		printf("ota: release list is not valid JSON (%zu bytes)\n", body_len);
 	}
 	free(body);
+	if (r == OTA_CHECK_FAILED && !cancelled()) {
+		r = web_check();
+	}
 	return r;
 }
 
@@ -407,6 +619,8 @@ static ota_result_t do_download(void) {
 
 	sha256_ctx sha;
 	sha256_init(&sha);
+	md5_ctx md5c;
+	md5_init(&md5c);
 	long done = 0;
 	while (r == OTA_OK && !stop && done < release.size) {
 		long want = release.size - done;
@@ -422,6 +636,9 @@ static ota_result_t do_download(void) {
 			break;
 		}
 		sha256_update(&sha, chunk, (size_t)n);
+		if (release.md5[0]) {
+			md5_update(&md5c, chunk, (size_t)n);
+		}
 		done += n;
 
 		pthread_mutex_lock(&lock);
@@ -450,6 +667,14 @@ static ota_result_t do_download(void) {
 		sha256_final_hex(&sha, hex);
 		if (strcasecmp(hex, release.sha256) != 0) {
 			printf("ota: sha256 %s, the release says %s\n", hex, release.sha256);
+			r = OTA_CORRUPT;
+		}
+	}
+	if (r == OTA_OK && release.md5[0]) {
+		char hex[MD5_HEX_LEN];
+		md5_final_hex(&md5c, hex);
+		if (strcasecmp(hex, release.md5) != 0) {
+			printf("ota: md5 %s, the release says %s\n", hex, release.md5);
 			r = OTA_CORRUPT;
 		}
 	}

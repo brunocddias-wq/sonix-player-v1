@@ -24,6 +24,7 @@ int settimeofday(const struct timeval *tv, const struct timezone *tz) {
 }
 
 #include "src/system/device/system.h"
+#include "src/system/device/sharpen.h"
 
 #define PTR_QUEUE_CAP 64
 #define KEY_QUEUE_CAP 64
@@ -48,6 +49,7 @@ static uint16_t *fb_ring[FB_RING_SLOTS];
 static uint32_t fb_ring_idx;
 static uint16_t *fb_capture_buf;
 static atomic_bool fb_rotated;
+static atomic_int fb_sharpness;
 static pthread_mutex_t fb_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static pthread_mutex_t ptr_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -115,7 +117,11 @@ static void send_current_frame_locked(void) {
 		return;
 	}
 	const size_t px_count = (size_t)fb_width * (size_t)fb_height;
-	if (atomic_load(&fb_rotated)) {
+	int sharp = atomic_load(&fb_sharpness);
+	if (sharp > 0) {
+		sharpen_rgb565(slot, fb_pixels, fb_width, fb_height, 0, 0, fb_width - 1, fb_height - 1, sharp,
+					   atomic_load(&fb_rotated));
+	} else if (atomic_load(&fb_rotated)) {
 		for (size_t i = 0; i < px_count; i++) {
 			slot[i] = fb_pixels[px_count - 1 - i];
 		}
@@ -272,6 +278,13 @@ void webemu_set_rotated(bool rotated) {
 	char msg[96];
 	snprintf(msg, sizeof(msg), "{\"type\":\"rotated\",\"rotated\":%s}", rotated ? "true" : "false");
 	send_event_json(msg);
+	pthread_mutex_lock(&fb_lock);
+	send_current_frame_locked();
+	pthread_mutex_unlock(&fb_lock);
+}
+
+void webemu_set_sharpness(int level) {
+	atomic_store(&fb_sharpness, level);
 	pthread_mutex_lock(&fb_lock);
 	send_current_frame_locked();
 	pthread_mutex_unlock(&fb_lock);

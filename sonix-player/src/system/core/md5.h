@@ -24,4 +24,18 @@ void md5(const void *data, size_t len, unsigned char out[MD5_DIGEST_LEN]);
 // The same, written as lower-case hex: the form the signature takes in the URL.
 void md5_hex(const void *data, size_t len, char out[MD5_HEX_LEN]);
 
+// The same digest fed a piece at a time, for data too big to hold in memory:
+// the 50 MB firmware image an OTA download checks against the v1_md5.txt the
+// release publishes beside it.
+#include <stdint.h>
+typedef struct {
+	uint32_t state[4];
+	uint64_t len;
+	unsigned char buf[64];
+	size_t buf_len;
+} md5_ctx;
+void md5_init(md5_ctx *c);
+void md5_update(md5_ctx *c, const void *data, size_t len);
+void md5_final_hex(md5_ctx *c, char out[MD5_HEX_LEN]);
+
 #endif /* MD5_H */

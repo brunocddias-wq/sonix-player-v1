@@ -28,6 +28,8 @@
 #include "src/system/core/lang.h"
 #include "src/system/device/bootlogo.h"
 #include "src/system/device/bootpic.h"
+#include "src/system/device/power.h"
+#include "src/system/device/sharpen.h"
 #include "src/system/device/system.h"
 
 lv_obj_t *appearance_screen;
@@ -190,14 +192,26 @@ static void text_size_cb(lv_event_t *e) {
 	refresh_text_size_pills();
 }
 
-// Barra de nitidez (sharpness) da tela como um todo.
-// Niveis 0..3: 0 = desligado (imagem crua), 1 = leve, 2 = medio, 3 = forte.
-// O valor e salvo em config e aplicado ao blit/render da tela inteira.
+// Screen sharpness, 0 (off, the picture as drawn) to SHARPEN_MAX. The filter
+// itself runs in main.c as each frame goes to the panel; see sharpen.h.
+static void sharpness_show(int level) {
+	if (level <= 0) {
+		lv_label_set_text(sharpness_value, tr("off"));
+	} else {
+		lv_label_set_text_fmt(sharpness_value, "%d", level);
+	}
+}
+
 static void sharpness_cb(lv_event_t *e) {
+	(void)e;
 	int level = (int)lv_slider_get_value(sharpness_slider);
-	lv_label_set_text_fmt(sharpness_value, "%d", level);
+	sharpness_show(level);
+	if (level == config_get_int("ui", "sharpness", 0)) {
+		return; // dragged within the same step
+	}
 	config_set_int("ui", "sharpness", level);
 	config_save();
+	display_set_sharpness(level);
 }
 
 // ---------------------------------------------------------------------------
@@ -1539,12 +1553,14 @@ void appearance_init(gui_config_t *cfg) {
 		lv_obj_add_state(battery_percent_toggle, LV_STATE_CHECKED);
 	}
 
-	// Screen sharpness: 0 = off (raw image), 1 = light, 2 = medium, 3 = strong.
-	// Applied to the whole panel image via config "ui" -> "sharpness".
-	settingsrow_slider(container, "appearance_sharpness", 3, &sharpness_value, &sharpness_slider, sharpness_cb);
-	if (config_get_int("ui", "sharpness", 0) != 0) {
-		lv_slider_set_value(sharpness_slider, config_get_int("ui", "sharpness", 0), LV_ANIM_OFF);
-		sharpness_cb(NULL);
+	// Screen sharpness: off, then 1 (light) to SHARPEN_MAX (strong) -- so
+	// SHARPEN_MAX + 1 positions on the slider.
+	settingsrow_slider(container, "appearance_sharpness", SHARPEN_MAX + 1, &sharpness_value, &sharpness_slider,
+					   sharpness_cb);
+	{
+		int level = display_get_sharpness();
+		lv_slider_set_value(sharpness_slider, level, LV_ANIM_OFF);
+		sharpness_show(level);
 	}
 
 	// Rounds off the four corners of the screen, over every page and overlay,

@@ -120,3 +120,67 @@ void md5_hex(const void *data, size_t len, char out[MD5_HEX_LEN]) {
 	}
 	out[MD5_DIGEST_LEN * 2] = '\0';
 }
+
+void md5_init(md5_ctx *c) {
+	c->state[0] = 0x67452301;
+	c->state[1] = 0xefcdab89;
+	c->state[2] = 0x98badcfe;
+	c->state[3] = 0x10325476;
+	c->len = 0;
+	c->buf_len = 0;
+}
+
+void md5_update(md5_ctx *c, const void *data, size_t len) {
+	const unsigned char *p = data;
+	c->len += len;
+	if (c->buf_len) {
+		size_t take = 64 - c->buf_len;
+		if (take > len) {
+			take = len;
+		}
+		memcpy(c->buf + c->buf_len, p, take);
+		c->buf_len += take;
+		p += take;
+		len -= take;
+		if (c->buf_len < 64) {
+			return;
+		}
+		md5_block(c->state, c->buf);
+		c->buf_len = 0;
+	}
+	while (len >= 64) {
+		md5_block(c->state, p);
+		p += 64;
+		len -= 64;
+	}
+	memcpy(c->buf, p, len);
+	c->buf_len = len;
+}
+
+void md5_final_hex(md5_ctx *c, char out[MD5_HEX_LEN]) {
+	// The same tail as md5() above: 0x80, zeros, the length in bits.
+	unsigned char tail[128];
+	size_t rest = c->buf_len;
+	memcpy(tail, c->buf, rest);
+	tail[rest] = 0x80;
+	size_t total = (rest < 56) ? 64 : 128;
+	memset(tail + rest + 1, 0, total - rest - 1 - 8);
+	uint64_t bits = c->len * 8;
+	for (int i = 0; i < 8; i++) {
+		tail[total - 8 + i] = (unsigned char)(bits >> (8 * i));
+	}
+	md5_block(c->state, tail);
+	if (total == 128) {
+		md5_block(c->state, tail + 64);
+	}
+
+	static const char HEX[] = "0123456789abcdef";
+	for (int i = 0; i < 4; i++) {
+		for (int b = 0; b < 4; b++) {
+			unsigned char v = (unsigned char)(c->state[i] >> (8 * b));
+			out[(i * 4 + b) * 2] = HEX[v >> 4];
+			out[(i * 4 + b) * 2 + 1] = HEX[v & 0x0F];
+		}
+	}
+	out[MD5_DIGEST_LEN * 2] = '\0';
+}

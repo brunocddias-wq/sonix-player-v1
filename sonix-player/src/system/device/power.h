@@ -98,6 +98,11 @@ bool display_rotation_supported(void);
 bool display_get_rotated(void);
 void display_set_rotated(bool rotated);
 
+// Screen sharpness 0..3 (Settings -> Appearance). Lives in main.c for the same
+// reason: it is applied as the frame is copied to the panel, see sharpen.h.
+int display_get_sharpness(void);
+void display_set_sharpness(int level);
+
 // A copy of what is on screen right now, in RGB565, for screenshots. Lives in
 // main.c for the same reason as the three above: only the framebuffer owner
 // knows which of the two pages is the visible one.

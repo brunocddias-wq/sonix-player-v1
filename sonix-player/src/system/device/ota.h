@@ -48,6 +48,7 @@ typedef struct {
 	long size;				  // bytes
 	char url[512];			  // browser_download_url of the asset
 	char sha256[65];		  // from the asset's "digest", "" when GitHub gives none
+	char md5[33];			  // from <stem>_md5.txt beside the asset, "" when not read
 } ota_release_t;
 
 // Starts looking for a release. False when a check or a download is already

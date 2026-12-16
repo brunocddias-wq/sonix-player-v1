@@ -31,6 +31,7 @@
 #include "src/gui/settings/ota_auto.h"
 #include "src/gui/settings/powersettings.h"
 #include "src/gui/settings/settings.h"
+#include "src/system/device/sharpen.h"
 #include "src/system/device/adb.h"
 #include "src/system/device/chargemode.h"
 #include "src/system/audio/alsa-controls.h"
@@ -1312,6 +1313,19 @@ bool display_get_rotated(void) { return host_rotated; }
 void display_set_rotated(bool rotated) { host_rotated = rotated; }
 #endif
 
+// Sharpness: the device filters on the way to the panel (see sharpen.h); the
+// web emulator filters each frame it hands the page; SDL keeps the setting.
+static int host_sharpness;
+int display_get_sharpness(void) { return host_sharpness; }
+#ifdef HOST_WEB_EMU
+void display_set_sharpness(int level) {
+	host_sharpness = level;
+	webemu_set_sharpness(level);
+}
+#else
+void display_set_sharpness(int level) { host_sharpness = level; }
+#endif
+
 // The touch panel on the simulator is the mouse inside the SDL window: there
 // is no evdev node to hand over, and nothing to switch off.
 void panel_touch_enable(bool enabled) { (void)enabled; }
@@ -1418,7 +1432,13 @@ static volatile bool fb_video_landscape = true;
 static lv_display_t *fb_display;   // the page-flipping display, NULL on the fallback
 static lv_indev_t *fb_touch;	   // so the calibration can be flipped with the screen
 static bool fb_rotated;
-static uint8_t *rot_page;		   // the RAM page LVGL draws into while rotated
+static uint8_t *rot_page;		   // the RAM page LVGL draws into while rotated or sharpened
+// Screen sharpness, 0..SHARPEN_MAX. Rides the same RAM page as rotation, and
+// for the same reason: the filter must be applied on the way to the panel,
+// never inside the frame LVGL keeps (see sharpen.h). At 0 with no rotation
+// LVGL draws straight into the framebuffer and the option costs nothing.
+static int fb_sharpness;
+static bool fb_ram_page; // LVGL is drawing into rot_page, not the framebuffer
 
 // What this frame touched, and what each framebuffer page has not been given
 // yet (a bounding box each -- cheap, and a frame's damage is one region in
@@ -1464,24 +1484,6 @@ static void area_set_full(lv_area_t *a) {
 	a->y2 = (int32_t)fb_var.yres - 1;
 }
 
-// Copies one dirty rectangle into `dst` (a whole framebuffer page) rotated by
-// 180 degrees: the pixel at (x, y) lands at (W-1-x, H-1-y).
-static void blit_rotated_180(uint16_t *dst, const uint16_t *src, const lv_area_t *area, int32_t width,
-							 int32_t height) {
-	int32_t x1 = area->x1 < 0 ? 0 : area->x1;
-	int32_t y1 = area->y1 < 0 ? 0 : area->y1;
-	int32_t x2 = area->x2 >= width ? width - 1 : area->x2;
-	int32_t y2 = area->y2 >= height ? height - 1 : area->y2;
-
-	for (int32_t y = y1; y <= y2; y++) {
-		const uint16_t *src_row = src + (size_t)y * width;
-		uint16_t *dst_row = dst + (size_t)(height - 1 - y) * width;
-		for (int32_t x = x1; x <= x2; x++) {
-			dst_row[width - 1 - x] = src_row[x];
-		}
-	}
-}
-
 static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
 	bool second_page;
 
@@ -1492,10 +1494,19 @@ static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
 		return;
 	}
 
-	if (fb_rotated) {
+	if (fb_ram_page) {
 		// Collect this frame's damage; the copy happens once, on the last
 		// area, into the page that is NOT on screen.
-		area_merge(&rot_frame_dirty, area);
+		lv_area_t touched = *area;
+		if (fb_sharpness > 0) {
+			// A sharpened pixel depends on its four neighbours, so the ring
+			// just outside what changed has to be filtered again too.
+			touched.x1--;
+			touched.y1--;
+			touched.x2++;
+			touched.y2++;
+		}
+		area_merge(&rot_frame_dirty, &touched);
 		if (!lv_display_flush_is_last(disp)) {
 			lv_display_flush_ready(disp);
 			return;
@@ -1509,8 +1520,9 @@ static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
 		area_merge(&redraw, &rot_frame_dirty);
 
 		if (!area_is_empty(&redraw)) {
-			blit_rotated_180((uint16_t *)(fb_mem + (second_page ? fb_page_size : 0)), (const uint16_t *)px, &redraw,
-							 (int32_t)fb_var.xres, (int32_t)fb_var.yres);
+			sharpen_rgb565((uint16_t *)(fb_mem + (second_page ? fb_page_size : 0)), (const uint16_t *)px,
+						   (int)fb_var.xres, (int)fb_var.yres, redraw.x1, redraw.y1, redraw.x2, redraw.y2, fb_sharpness,
+						   fb_rotated);
 		}
 
 		area_clear(&rot_page_pending[target]);
@@ -1858,7 +1870,7 @@ bool display_video_blit_rgb565(const uint16_t *src, int src_w, int src_h, int sr
 // over: an async call runs at the top of the next lv_timer_handler pass.
 static void free_rot_pages_cb(void *unused) {
 	(void)unused;
-	if (fb_rotated) {
+	if (fb_ram_page) {
 		return; // turned back on in the meantime
 	}
 	free(rot_page);
@@ -1903,39 +1915,43 @@ void panel_touch_enable(bool enabled) {
 
 bool display_get_rotated(void) { return fb_rotated; }
 
-void display_set_rotated(bool rotated) {
-	if (!fb_display || rotated == fb_rotated) {
-		return;
-	}
+// Puts the display in the mode the two options ask for. LVGL draws into the
+// RAM page while either is on, and straight into the framebuffer when both
+// are off. False when the RAM page cannot be had.
+static bool fb_apply_mode(bool rotated, int sharpness) {
+	bool want_ram = rotated || sharpness > 0;
+	bool turn = rotated != fb_rotated;
 
-	if (rotated) {
-		if (!rot_page) {
-			rot_page = malloc(fb_page_size);
+	if (want_ram) {
+		if (!fb_ram_page) {
+			if (!rot_page) {
+				rot_page = malloc(fb_page_size);
+			}
+			if (!rot_page) {
+				fprintf(stderr, "fb: no memory for the RAM page (%zu bytes)\n", fb_page_size);
+				return false;
+			}
+			memset(rot_page, 0, fb_page_size);
+			lv_display_set_buffers(fb_display, rot_page, NULL, (uint32_t)fb_page_size, LV_DISPLAY_RENDER_MODE_DIRECT);
+			fb_ram_page = true;
 		}
-		if (!rot_page) {
-			fprintf(stderr, "fb: no memory for the rotated page (%zu bytes)\n", fb_page_size);
-			return;
-		}
-		memset(rot_page, 0, fb_page_size);
-
-		// Both framebuffer pages still hold the picture the right way up, so
-		// they each owe a full frame.
+		// Both framebuffer pages hold the picture as it was before the change,
+		// so they each owe a full frame.
 		area_clear(&rot_frame_dirty);
 		area_set_full(&rot_page_pending[0]);
 		area_set_full(&rot_page_pending[1]);
-
-		lv_display_set_buffers(fb_display, rot_page, NULL, (uint32_t)fb_page_size, LV_DISPLAY_RENDER_MODE_DIRECT);
-		fb_rotated = true;
-	} else {
+	} else if (fb_ram_page) {
 		lv_display_set_buffers(fb_display, fb_mem, fb_mem + fb_page_size, (uint32_t)fb_page_size,
 							   LV_DISPLAY_RENDER_MODE_DIRECT);
-		fb_rotated = false;
+		fb_ram_page = false;
 		lv_async_call(free_rot_pages_cb, NULL);
 	}
+	fb_rotated = rotated;
+	fb_sharpness = sharpness;
 
 	// The touch panel turns with the picture: an inverted calibration maps
 	// the top-left corner of the glass to the bottom-right of the screen.
-	if (fb_touch) {
+	if (turn && fb_touch) {
 		if (fb_rotated) {
 			touch_evdev_set_calibration(fb_touch, (int)fb_var.xres - 1, (int)fb_var.yres - 1, 0, 0);
 		} else {
@@ -1943,16 +1959,35 @@ void display_set_rotated(bool rotated) {
 		}
 	}
 
-	// Both framebuffer pages still hold the picture the other way up. One
-	// invalidation is enough: the page bookkeeping above already has each
+	// One invalidation is enough: the page bookkeeping above already has each
 	// page owing a full frame, so the next two flips repaint them both. No
 	// lv_refr_now() here, because this runs inside a settings event handler
 	// and rendering from one is unsafe.
 	lv_obj_invalidate(lv_screen_active());
 	lv_obj_invalidate(lv_layer_top());
 	lv_obj_invalidate(lv_layer_sys());
+	return true;
+}
 
-	printf("fb: rotation %s\n", fb_rotated ? "on (180 degrees)" : "off");
+void display_set_rotated(bool rotated) {
+	if (!fb_display || rotated == fb_rotated) {
+		return;
+	}
+	if (fb_apply_mode(rotated, fb_sharpness)) {
+		printf("fb: rotation %s\n", fb_rotated ? "on (180 degrees)" : "off");
+	}
+}
+
+int display_get_sharpness(void) { return fb_sharpness; }
+
+void display_set_sharpness(int level) {
+	level = level < 0 ? 0 : (level > SHARPEN_MAX ? SHARPEN_MAX : level);
+	if (!fb_display || level == fb_sharpness) {
+		return;
+	}
+	if (fb_apply_mode(fb_rotated, level)) {
+		printf("fb: sharpness %d\n", fb_sharpness);
+	}
 }
 
 // The touch panel among /dev/input/event*.
@@ -2636,6 +2671,8 @@ int main(int argc, char **argv) {
 	if (config_get_int("screen", "rotate_180", 0)) {
 		display_set_rotated(true);
 	}
+	// Screen sharpness, as it was left. Off by default, and off costs nothing.
+	display_set_sharpness(config_get_int("ui", "sharpness", 0));
 
 	// The USB-C port, allowed to take a peripheral. Before the volume restore
 	// below, so that a DAC already plugged in at boot is found and the level
