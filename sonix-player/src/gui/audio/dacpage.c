@@ -157,6 +157,10 @@ static void column_cb(lv_event_t *e) {
 		host_cache = host_column_value() == DAC_HOST_PC ? DAC_HOST_PHONE : DAC_HOST_PC;
 		config_set_int("usb", "dac_host", host_cache);
 		config_save();
+		// A computer has power to spare; a phone pays for every milliamp the
+		// player draws. The lightning button still overrides it afterwards.
+		usbdac_set_charging(host_cache == DAC_HOST_PC);
+		refresh_charge_glyph(); // no popup: it would stand upright over the turned page
 		refresh_columns();
 		apply_orientation(); // PC lies the page down, Phone stands it up
 		return;
