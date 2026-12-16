@@ -10,7 +10,6 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
-#include "src/gui/shell/topbar.h"
 #include "src/gui/settings/musicsettings.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
@@ -51,26 +50,7 @@ static lv_color_t col_idle_bg;         // inactive button fill, captured at buil
 #define DAC_ACTIVE_BG lv_color_hex(0xF5C518)
 #define DAC_ACTIVE_TEXT lv_color_hex(0x000000)
 
-// Landscape view. With the output on PO (the headphone jack) the player lies
-// on its side next to the computer, so the page turns 90 degrees: the same
-// widgets are moved into a 320x240 frame that is drawn rotated over the page.
-// Phone (Bluetooth) keeps the upright page. Nothing is duplicated; the frame
-// only borrows the readout card, the columns and the two rows.
-static gui_config_t *page_cfg;
-static lv_obj_t *page_container; // the upright page's scrolling column
-static lv_obj_t *mode_row_obj;
-static lv_obj_t *hero_obj;
-static lv_obj_t *cols_obj;
-static lv_obj_t *latency_row_obj;
-static lv_obj_t *land_root;  // the rotated frame, hidden while upright
-static lv_obj_t *land_head;  // chevron, title and the charge button
-static lv_obj_t *land_body;  // takes the borrowed widgets
-static int landscape_shown = -1; // -1 = not applied yet
-static int row_h_upright;        // the toggle rows' own height, restored when upright
-#define LAND_ROW_H 40            // toggle rows while lying down: the frame is 240 tall
-
 static void refresh_columns(void);
-static void apply_orientation(void);
 
 static void refresh_charge_glyph(void) {
 	if (!charge_glyph) {
@@ -95,9 +75,8 @@ static int eq_column_value(void) {
 	return eq_get_enabled() ? 1 : 0; // On / Off
 }
 
-// What the cable goes to: 0 = a computer (the player lies on its side, so the
-// page turns to landscape), 1 = a phone (held upright). It changes nothing in
-// the audio, only how the page stands.
+// What the cable goes to: 0 = a computer, 1 = a phone. It changes nothing in
+// the audio; a computer charges the player over the cable, a phone does not.
 #define DAC_HOST_PC 0
 #define DAC_HOST_PHONE 1
 static int host_cache = -1; // read once; the poll asks twice a second
@@ -162,10 +141,8 @@ static void column_cb(lv_event_t *e) {
 		// A computer has power to spare; a phone pays for every milliamp the
 		// player draws. The lightning button still overrides it afterwards.
 		usbdac_set_charging(host_cache == DAC_HOST_PC);
-		refresh_charge_glyph(); // no popup: it would stand upright over the turned page
-		refresh_columns();
-		apply_orientation(); // PC lies the page down, Phone stands it up
-		return;
+		refresh_charge_glyph();
+		break;
 	default: // COL_GAIN
 		musicsettings_set_high_gain(!musicsettings_high_gain());
 		break;
@@ -262,7 +239,6 @@ static void poll_cb(lv_timer_t *timer) {
 	}
 	// EQ, PEQ and gain can also change from the control centre.
 	refresh_columns();
-	apply_orientation(); // a no-op unless the output mode changed elsewhere
 	unsigned now = usbdac_serial();
 	// The cable going in or out does not touch the DAC state, so watch the
 	// controller too while the mode is on.
@@ -412,139 +388,9 @@ static lv_obj_t *corner_button(gui_config_t *cfg, int slot, const lv_image_dsc_t
 	return button;
 }
 
-static void land_back_cb(lv_event_t *e) {
-	(void)e;
-	back_btn_cb(NULL); // the same way out as the chevron, guard included
-}
-
-// The rotated frame: 320x240, centred on the 240x320 page and turned a
-// quarter clockwise around its middle, so it covers the panel exactly. The
-// player is meant to lie with its top to the left. LVGL maps touches back
-// through the rotation, so the borrowed widgets stay tappable.
-static void build_landscape_frame(void) {
-	const int w = (int)page_cfg->screen_height; // landscape width = panel height
-	const int h = (int)page_cfg->screen_width;
-	const bool compact = page_cfg->screen_width < 320;
-
-	land_root = lv_obj_create(dacpage_screen);
-	lv_obj_remove_style_all(land_root);
-	lv_obj_add_style(land_root, &theme_style_screen, 0);
-	lv_obj_set_style_bg_opa(land_root, LV_OPA_COVER, 0);
-	lv_obj_set_size(land_root, w, h);
-	lv_obj_set_pos(land_root, (h - w) / 2, (w - h) / 2);
-	lv_obj_set_style_transform_pivot_x(land_root, w / 2, 0);
-	lv_obj_set_style_transform_pivot_y(land_root, h / 2, 0);
-	lv_obj_set_style_transform_rotation(land_root, 900, 0);
-	lv_obj_set_style_pad_all(land_root, compact ? 6 : 10, 0);
-	lv_obj_set_flex_flow(land_root, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(land_root, compact ? 4 : 8, 0);
-	lv_obj_remove_flag(land_root, LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_set_hidden(land_root, true);
-
-	land_head = lv_obj_create(land_root);
-	lv_obj_remove_style_all(land_head);
-	lv_obj_set_size(land_head, lv_pct(100), LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(land_head, LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(land_head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(land_head, 4, 0);
-	lv_obj_remove_flag(land_head, LV_OBJ_FLAG_SCROLLABLE);
-
-	lv_obj_t *back = lv_btn_create(land_head);
-	lv_obj_remove_style_all(back);
-	lv_obj_set_size(back, compact ? 28 : 40, compact ? 28 : 40);
-	lv_obj_t *chevron = lv_image_create(back);
-	lv_image_set_src(chevron, &icon_chevron_left);
-	lv_obj_add_style(chevron, &theme_style_icon, 0);
-	settingsrow_scale_corner_icon(chevron, page_cfg);
-	lv_obj_center(chevron);
-	lv_obj_add_event_cb(back, land_back_cb, LV_EVENT_CLICKED, NULL);
-
-	lv_obj_t *title = lv_label_create(land_head);
-	lv_obj_add_style(title, &theme_style_text, 0);
-	lv_obj_set_style_text_font(title, compact ? &font_ui_22_bold : &font_ui_32, 0);
-	lv_label_set_text(title, tr("dac"));
-
-	land_body = lv_obj_create(land_root);
-	lv_obj_remove_style_all(land_body);
-	lv_obj_set_width(land_body, lv_pct(100));
-	lv_obj_set_flex_grow(land_body, 1);
-	lv_obj_set_flex_flow(land_body, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(land_body, compact ? 4 : 8, 0);
-	lv_obj_remove_flag(land_body, LV_OBJ_FLAG_SCROLLABLE);
-}
-
-// Lies the page down for PO and stands it up for Phone. Cheap when nothing
-// changed, so the half-second poll may call it.
-static void apply_orientation(void) {
-	if (!land_root) {
-		return;
-	}
-	int want = host_column_value() == DAC_HOST_PC ? 1 : 0;
-	if (want == landscape_shown) {
-		if (want && lv_screen_active() == dacpage_screen && !topbar_is_hidden()) {
-			topbar_set_hidden(true); // a page change put the status bar back
-		}
-		return;
-	}
-	landscape_shown = want;
-
-	lv_obj_t *target = want ? land_body : page_container;
-	lv_obj_set_parent(mode_row_obj, target);
-	lv_obj_set_parent(hero_obj, target);
-	lv_obj_set_parent(cols_obj, target);
-	lv_obj_set_parent(latency_row_obj, target);
-
-	// Lying down the frame is only 240 tall: the status line moves up into the
-	// header beside the title, and the two toggle rows get shorter.
-	if (want) {
-		lv_obj_set_parent(status_label, land_head);
-		lv_obj_set_width(status_label, 1);
-		lv_obj_set_flex_grow(status_label, 1);
-		lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
-		lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_RIGHT, 0);
-		lv_obj_set_height(mode_row_obj, LAND_ROW_H);
-		lv_obj_set_height(latency_row_obj, LAND_ROW_H);
-	} else {
-		lv_obj_set_parent(status_label, hero_obj);
-		lv_obj_set_flex_grow(status_label, 0);
-		lv_obj_set_width(status_label, lv_pct(100));
-		lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
-		lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_LEFT, 0);
-		lv_obj_set_height(mode_row_obj, row_h_upright);
-		lv_obj_set_height(latency_row_obj, row_h_upright);
-	}
-
-	if (want) {
-		lv_obj_set_parent(charge_btn, land_head);
-		lv_obj_set_hidden(land_root, false);
-		lv_obj_move_foreground(land_root);
-	} else {
-		lv_obj_set_parent(charge_btn, dacpage_screen);
-		settingsrow_place_corner_button(charge_btn, page_cfg, 0);
-		lv_obj_move_foreground(charge_btn);
-		lv_obj_set_hidden(land_root, true);
-	}
-
-	// The status bar and the page chevron live on the top layer, upright; they
-	// would sit sideways across the turned frame, which has its own chevron.
-	bool here = lv_screen_active() == dacpage_screen;
-	back_btn_hide_on_screen(dacpage_screen, want);
-	if (here) {
-		topbar_set_hidden(want);
-	}
-	// The readout re-aligns its unit and status to the number's new place.
-	last_serial = (unsigned)-1;
-	refresh();
-}
-
 static void loaded_cb(lv_event_t *e) {
 	(void)e;
 	last_serial = (unsigned)-1;
-	// Every page load shows the status bar again; the turned frame hides it.
-	if (landscape_shown == 1) {
-		topbar_set_hidden(true);
-	}
-	apply_orientation();
 	refresh();
 }
 
@@ -703,15 +549,6 @@ void dacpage_init(gui_config_t *cfg) {
 	if (usbdac_output_mode() != USBDAC_OUTPUT_PO) {
 		usbdac_set_output_mode(USBDAC_OUTPUT_PO);
 	}
-
-	page_cfg = cfg;
-	page_container = container;
-	mode_row_obj = mode_row;
-	hero_obj = hero;
-	cols_obj = cols;
-	latency_row_obj = latency_row;
-	row_h_upright = lv_obj_get_style_height(latency_row, LV_PART_MAIN);
-	build_landscape_frame();
 
 	lv_obj_add_event_cb(dacpage_screen, loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	switcher_set_back_guard(dacpage_screen, back_guard);
