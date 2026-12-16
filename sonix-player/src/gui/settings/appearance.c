@@ -64,6 +64,7 @@ static lv_obj_t *main_menu_browse_toggle;
 static lv_obj_t *stock_gestures_toggle;
 static lv_obj_t *swipe_up_home_toggle;
 static lv_obj_t *battery_percent_toggle;
+static lv_obj_t *sharpness_value, *sharpness_slider;
 static lv_obj_t *rounded_corners_toggle;
 static lv_obj_t *rounded_corners_card; // the toggle and, while it is on, the slider under it
 static lv_obj_t *corner_radius_value;
@@ -187,6 +188,16 @@ static void text_size_cb(lv_event_t *e) {
 	config_set_int("ui", "text_size", size);
 	config_save();
 	refresh_text_size_pills();
+}
+
+// Barra de nitidez (sharpness) da tela como um todo.
+// Niveis 0..3: 0 = desligado (imagem crua), 1 = leve, 2 = medio, 3 = forte.
+// O valor e salvo em config e aplicado ao blit/render da tela inteira.
+static void sharpness_cb(lv_event_t *e) {
+	int level = (int)lv_slider_get_value(sharpness_slider);
+	lv_label_set_text_fmt(sharpness_value, "%d", level);
+	config_set_int("ui", "sharpness", level);
+	config_save();
 }
 
 // ---------------------------------------------------------------------------
@@ -1526,6 +1537,14 @@ void appearance_init(gui_config_t *cfg) {
 	settingsrow_toggle(container, "appearance_battery_percentage", &battery_percent_toggle, battery_percent_cb);
 	if (config_get_int("screen", "battery_percent", 1) != 0) {
 		lv_obj_add_state(battery_percent_toggle, LV_STATE_CHECKED);
+	}
+
+	// Screen sharpness: 0 = off (raw image), 1 = light, 2 = medium, 3 = strong.
+	// Applied to the whole panel image via config "ui" -> "sharpness".
+	settingsrow_slider(container, "appearance_sharpness", 3, &sharpness_value, &sharpness_slider, sharpness_cb);
+	if (config_get_int("ui", "sharpness", 0) != 0) {
+		lv_slider_set_value(sharpness_slider, config_get_int("ui", "sharpness", 0), LV_ANIM_OFF);
+		sharpness_cb(NULL);
 	}
 
 	// Rounds off the four corners of the screen, over every page and overlay,

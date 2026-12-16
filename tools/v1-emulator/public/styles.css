@@ -706,6 +706,18 @@ body {
 	touch-action: none;
 	-webkit-touch-callout: none;
 	-webkit-tap-highlight-color: transparent;
+	transition: filter 0.15s ease;
+}
+
+/* Nitidez da tela inteira (sharpness), aplicada pelo menu de aparencia */
+#v1-canvas.screen-sharp-1 {
+	filter: contrast(1.08) brightness(1.02);
+}
+#v1-canvas.screen-sharp-2 {
+	filter: contrast(1.16) brightness(1.05);
+}
+#v1-canvas.screen-sharp-3 {
+	filter: contrast(1.26) brightness(1.08);
 }
 
 /* Smooth bilinear anti-aliasing on fractional scales (Fit, 1.25x, 1.5x) */
