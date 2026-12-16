@@ -43,6 +43,8 @@ static unsigned last_serial = (unsigned)-1;
 static int last_host = -1; // usbdac_host_connected() at the last redraw, -1 when the mode is off
 static lv_color_t status_normal_color; // the theme's colour, captured at build time
 
+static void refresh_tiles(void);
+
 static void refresh_charge_glyph(void) {
 	if (!charge_glyph) {
 		return;
