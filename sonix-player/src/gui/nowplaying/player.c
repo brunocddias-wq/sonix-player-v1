@@ -1159,11 +1159,12 @@ static void view_update(double position, double total) {
 	if (view_length <= 0 || !audiobook_mode) {
 		return;
 	}
-	// A book with no chapter marks gets virtual chapters of thirty minutes:
+	// A book with no chapter marks gets virtual chapters of the chosen block length:
 	// the bar stands for the block being listened to, so a tap on it -- in a
 	// pocket, without looking -- lands within that block, never hours away.
-	if (audiobook_duration_view() == AUDIOBOOK_DURATION_BLOCK && !audiobook_has_chapters) {
-		double block = (double)AUDIOBOOK_BLOCK_SECONDS;
+	int view_mode = audiobook_duration_view();
+	if (view_mode > 0 && !audiobook_has_chapters) {
+		double block = (double)view_mode * 60.0;
 		double start = position > 0 ? (double)(long long)(position / block) * block : 0;
 		if (start < 0 || start >= total) {
 			start = 0;

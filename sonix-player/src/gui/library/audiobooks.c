@@ -1801,7 +1801,10 @@ static lv_obj_t *make_pill(lv_obj_t *parent, const char *text, int value, lv_eve
 static lv_obj_t *stop_chapter_switch;
 static lv_obj_t *duration_total_pill;
 static lv_obj_t *duration_chapter_pill;
-static lv_obj_t *duration_block_pill;
+#define BLOCK_CHOICES 3
+static lv_obj_t *duration_block_pill[BLOCK_CHOICES];
+static const int BLOCK_PILL_VALUES[BLOCK_CHOICES] = {15, 30, 60};
+static const char *const BLOCK_PILL_KEYS[BLOCK_CHOICES] = {"audiobook_duration_block_15", "audiobook_duration_block_30", "audiobook_duration_block_60"};
 static settingsrow_duration_t sleep_row;
 static toggle_pills_t rewind_card;
 static lv_obj_t *rewind_pill[REWIND_CHOICES];
@@ -1815,7 +1818,9 @@ static void refresh_settings_page(void) {
 	int duration_mode = audiobook_duration_mode();
 	settingsrow_pill_active(duration_total_pill, duration_mode == AUDIOBOOK_DURATION_TOTAL);
 	settingsrow_pill_active(duration_chapter_pill, duration_mode == AUDIOBOOK_DURATION_CHAPTER);
-	settingsrow_pill_active(duration_block_pill, duration_mode == AUDIOBOOK_DURATION_BLOCK);
+	for (int i = 0; i < BLOCK_CHOICES; i++) {
+		settingsrow_pill_active(duration_block_pill[i], duration_mode == BLOCK_PILL_VALUES[i]);
+	}
 
 	if (audiobook_stop_at_chapter_end()) {
 		lv_obj_add_state(stop_chapter_switch, LV_STATE_CHECKED);
@@ -1895,9 +1900,11 @@ static void build_settings_page(gui_config_t *cfg) {
 	settingsrow_pills(container, "audiobook_show_duration", &duration_pills);
 	duration_total_pill = settingsrow_pill(duration_pills, "audiobook_duration_total", AUDIOBOOK_DURATION_TOTAL, duration_pick_cb);
 	duration_chapter_pill = settingsrow_pill(duration_pills, "audiobook_duration_chapter", AUDIOBOOK_DURATION_CHAPTER, duration_pick_cb);
-	// Thirty-minute blocks, for the book with no marks: the bar stands for
-	// the block being heard, so a stray tap cannot land hours away.
-	duration_block_pill = settingsrow_pill(duration_pills, "audiobook_duration_block", AUDIOBOOK_DURATION_BLOCK, duration_pick_cb);
+	// Blocks for the book with no marks: the bar stands for the block being
+	// heard, so a stray tap cannot land hours away.
+	for (int i = 0; i < BLOCK_CHOICES; i++) {
+		duration_block_pill[i] = settingsrow_pill(duration_pills, BLOCK_PILL_KEYS[i], BLOCK_PILL_VALUES[i], duration_pick_cb);
+	}
 
 	settingsrow_toggle(container, "audiobook_stop_at_end_of_chapter", &stop_chapter_switch, stop_chapter_cb);
 

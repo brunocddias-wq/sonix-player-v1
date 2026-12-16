@@ -58,18 +58,22 @@ void audiobook_set_duration_per_chapter(bool on);
 
 // Show duration, as the player's enum: the whole file (0), the chapter being
 // listened to (1), or -- for a book with no chapter marks -- the current
-// thirty-minute block of the file (2). A block is a chapter the file does not
-// carry: the bar stands for thirty minutes, so a stray tap lands at most
-// thirty minutes from where the listener is, never five hours. Switching to
+// block of the file (its length in minutes). A block is a chapter the file
+// does not carry: the bar stands for that many minutes, so a stray tap lands
+// at most one block from where the listener is, never five hours. Switching to
 // the block mode turns the chapter mode off, and the other way round.
-#define AUDIOBOOK_DURATION_TOTAL 0
-#define AUDIOBOOK_DURATION_CHAPTER 1
-#define AUDIOBOOK_DURATION_BLOCK 2
-// How long one block is, in seconds.
-#define AUDIOBOOK_BLOCK_SECONDS 1800
+// Pill values in Settings -> Audiobooks -> Show duration. The three block
+// values ARE the block length in minutes, so the pill's int argument carries
+// the choice and the player window needs no second table.
+#define AUDIOBOOK_DURATION_TOTAL (-1)
+#define AUDIOBOOK_DURATION_CHAPTER (-2)
+#define AUDIOBOOK_DURATION_BLOCK_DEFAULT 30
 
 int audiobook_duration_mode(void);
 void audiobook_set_duration_mode(int mode);
+// The block length in minutes the mode asks for (15, 30 or 60), 0 when the
+// mode is not blocks.
+int audiobook_block_minutes(void);
 // The mode applied as a window on the file: the chapter when there are
 // chapters to have, the thirty-minute block when there are not. What the
 // progress bar stands for, resolved once, there.

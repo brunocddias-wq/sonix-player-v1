@@ -224,24 +224,50 @@ bool audiobook_duration_per_chapter(void) { return config_get_int("audiobook", "
 
 void audiobook_set_duration_per_chapter(bool on) { config_set_int("audiobook", "duration_chapter", on ? 1 : 0); }
 
+// The block lengths on offer in Settings, in minutes.
+static const int block_minutes_choices[] = {15, 30, 60};
+
+int audiobook_block_minutes(void) {
+	long minutes = config_get_int("audiobook", "duration_block_minutes", 0);
+	if (minutes <= 0) {
+		return 0; // blocks off
+	}
+	for (size_t i = 0; i < sizeof(block_minutes_choices) / sizeof(block_minutes_choices[0]); i++) {
+		if (block_minutes_choices[i] == (int)minutes) {
+			return (int)minutes;
+		}
+	}
+	return AUDIOBOOK_DURATION_BLOCK_DEFAULT; // an older build's flag, or a hand-edited ini
+}
+
 int audiobook_duration_mode(void) {
+	int block = audiobook_block_minutes();
+	if (block > 0) {
+		return block;
+	}
+	// An earlier build stored a bare on/off flag; honour it as 30 minutes.
 	if (config_get_int("audiobook", "duration_block", 0) != 0) {
-		return AUDIOBOOK_DURATION_BLOCK;
+		return AUDIOBOOK_DURATION_BLOCK_DEFAULT;
 	}
 	return audiobook_duration_per_chapter() ? AUDIOBOOK_DURATION_CHAPTER : AUDIOBOOK_DURATION_TOTAL;
 }
 
 void audiobook_set_duration_mode(int mode) {
-	config_set_int("audiobook", "duration_block", mode == AUDIOBOOK_DURATION_BLOCK ? 1 : 0);
+	bool block = mode == 15 || mode == 30 || mode == 60;
+	config_set_int("audiobook", "duration_block_minutes", block ? mode : 0);
+	config_set_int("audiobook", "duration_block", 0);
 	config_set_int("audiobook", "duration_chapter", mode == AUDIOBOOK_DURATION_CHAPTER ? 1 : 0);
 }
 
 int audiobook_duration_view(void) {
 	int mode = audiobook_duration_mode();
 	if (mode == AUDIOBOOK_DURATION_CHAPTER && audiobook_chapter_count() <= 0) {
-		return AUDIOBOOK_DURATION_BLOCK;
+		return AUDIOBOOK_DURATION_BLOCK_DEFAULT;
 	}
-	return mode;
+	if (mode > 0) {
+		return mode;
+	}
+	return AUDIOBOOK_DURATION_TOTAL;
 }
 
 static bool rewind_suppressed;
