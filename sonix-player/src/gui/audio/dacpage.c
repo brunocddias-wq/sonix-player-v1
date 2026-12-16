@@ -484,7 +484,7 @@ void dacpage_init(gui_config_t *cfg) {
 		lv_obj_t *value = lv_label_create(btn);
 		lv_obj_set_style_text_font(value, compact ? &font_ui_18 : &font_ui_24_bold, 0);
 		lv_obj_set_width(value, lv_pct(90));
-		lv_label_set_long_mode(value, LV_LABEL_LONG_SCROLL_CENTER);
+		lv_label_set_long_mode(value, LV_LABEL_LONG_CLIP);
 		lv_obj_center(value);
 		col_value[i] = value;
 		col_drawn[i] = -1;
