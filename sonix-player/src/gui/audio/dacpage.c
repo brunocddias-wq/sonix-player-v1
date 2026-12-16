@@ -460,18 +460,18 @@ void dacpage_init(gui_config_t *cfg) {
 		lv_obj_set_size(col, lv_pct(100 / COL_COUNT), LV_SIZE_CONTENT);
 		lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_row(col, 2, 0);
+		lv_obj_set_style_pad_row(col, 6, 0);
 		lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
 
 		lv_obj_t *caption = lv_label_create(col);
 		lv_obj_add_style(caption, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(caption, compact ? &font_ui_14 : &font_ui_18, 0);
-		lv_obj_set_width(caption, lv_pct(92));
+		lv_obj_set_width(caption, lv_pct(100));
 		lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
 		lv_label_set_text(caption, tr(col_captions[i]));
 
 		lv_obj_t *btn = lv_btn_create(col);
-		lv_obj_set_size(btn, lv_pct(92), compact ? 44 : 56);
+		lv_obj_set_size(btn, lv_pct(92), compact ? 56 : 60);
 		lv_obj_center(btn);
 		lv_obj_set_style_radius(btn, compact ? 10 : 14, 0);
 		lv_obj_set_style_border_width(btn, 0, 0);
