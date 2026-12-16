@@ -466,10 +466,12 @@ void dacpage_init(gui_config_t *cfg) {
 		lv_obj_t *caption = lv_label_create(col);
 		lv_obj_add_style(caption, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(caption, compact ? &font_ui_14 : &font_ui_18, 0);
+		lv_obj_set_width(caption, lv_pct(92));
+		lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
 		lv_label_set_text(caption, tr(col_captions[i]));
 
 		lv_obj_t *btn = lv_btn_create(col);
-		lv_obj_set_size(btn, lv_pct(70), compact ? 34 : 48);
+		lv_obj_set_size(btn, lv_pct(92), compact ? 44 : 56);
 		lv_obj_center(btn);
 		lv_obj_set_style_radius(btn, compact ? 10 : 14, 0);
 		lv_obj_set_style_border_width(btn, 0, 0);
@@ -481,6 +483,8 @@ void dacpage_init(gui_config_t *cfg) {
 
 		lv_obj_t *value = lv_label_create(btn);
 		lv_obj_set_style_text_font(value, compact ? &font_ui_18 : &font_ui_24_bold, 0);
+		lv_obj_set_width(value, lv_pct(90));
+		lv_label_set_long_mode(value, LV_LABEL_LONG_SCROLL_CENTER);
 		lv_obj_center(value);
 		col_value[i] = value;
 		col_drawn[i] = -1;
