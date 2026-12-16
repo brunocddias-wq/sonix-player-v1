@@ -4,6 +4,7 @@
 
 #include "src/system/audio/audio.h"
 #include "src/system/audio/eq.h"
+#include "src/system/bluetooth/bluetooth.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 #include "src/system/core/utils.h"
@@ -230,9 +231,14 @@ void usbdac_set_low_latency(bool enabled) {
 }
 
 static int output_ms_for_mode(bool *low_latency_out) {
+	// Phone mode on a live Bluetooth sink: low latency cannot exist there
+	// (A2DP adds its own ~150 ms), and the 46 ms buffer plus the realtime
+	// usbdac thread starve bluealsa on the single core, so the sound breaks
+	// up. The jack keeps the opt-in profile; Bluetooth gets the standard one.
+	bool bluetooth_sink = usbdac_output_mode() == USBDAC_OUTPUT_PHONE && bluetooth_audio_active();
 	pthread_mutex_lock(&lock);
 	latency_settings_load_locked();
-	bool low_latency = low_latency_enabled;
+	bool low_latency = low_latency_enabled && !bluetooth_sink;
 	long ms = output_ms_override_present ? output_ms_override
 										 : (low_latency ? OUTPUT_MS_LOW_LATENCY : OUTPUT_MS_DEFAULT);
 	pthread_mutex_unlock(&lock);

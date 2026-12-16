@@ -96,12 +96,22 @@ static bool tile_is_on(int tile) {
 	}
 }
 
+// What each tile last showed, -1 = not drawn yet. The poll below asks every
+// half second; redrawing unchanged tiles that often costs a render on the
+// single core, which in low-latency DAC mode (46 ms buffer) is enough to
+// delay the AIC worker and crackle the wired output.
+static int tile_drawn[TILE_COUNT] = {-1, -1, -1};
+
 static void refresh_tiles(void) {
 	for (int i = 0; i < TILE_COUNT; i++) {
 		if (!tile_value[i]) {
 			continue;
 		}
 		bool on = tile_is_on(i);
+		if (tile_drawn[i] == (int)on) {
+			continue;
+		}
+		tile_drawn[i] = on;
 		const char *key = i == TILE_GAIN ? (on ? "dac_gain_high" : "dac_gain_low") : (on ? "dac_val_on" : "dac_val_off");
 		lv_label_set_text(tile_value_label[i], tr(key));
 		lv_obj_remove_style(tile_value[i], &theme_style_accent_bg, 0);
@@ -226,7 +236,14 @@ static void poll_cb(lv_timer_t *timer) {
 	unsigned now = usbdac_serial();
 	// The cable going in or out does not touch the DAC state, so watch the
 	// controller too while the mode is on.
-	int host = usbdac_is_active() ? (int)usbdac_host_connected() : -1;
+	// No sysfs read while audio is streaming: the host is connected by
+	// definition, and the read is one more thing for the single core.
+	int host = -1;
+	if (usbdac_is_active()) {
+		usbdac_state_t st;
+		usbdac_get_state(&st);
+		host = st.streaming ? 1 : (int)usbdac_host_connected();
+	}
 	if (now == last_serial && host == last_host) {
 		return;
 	}
@@ -477,6 +494,7 @@ void dacpage_init(gui_config_t *cfg) {
 		lv_obj_set_style_text_font(value_label, compact ? &font_ui_18 : &font_ui_24_bold, 0);
 		lv_obj_center(value_label);
 		tile_value_label[i] = value_label;
+		tile_drawn[i] = -1;
 	}
 	refresh_tiles();
 
