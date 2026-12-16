@@ -181,10 +181,6 @@ bool bluetooth_device_audio_connected(const char *mac);
 // safe and cheap from any thread.
 unsigned bluetooth_sink_rate(void);
 
-// Tells the Bluetooth side the stream now runs at `rate`: the player opened
-// the headphones straight at a track rate and bluealsa moved the transport.
-void bluetooth_note_sink_rate(unsigned rate);
-
 // The ALSA device name to play through, or an empty string when the audio
 // belongs to the jack. Safe to call from the interface thread.
 void bluetooth_output_pcm(char *out, int size);
