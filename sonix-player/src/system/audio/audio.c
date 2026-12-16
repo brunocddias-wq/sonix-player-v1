@@ -44,6 +44,36 @@ static long log_ms(void) {
 	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+// Closing a bluealsa PCM releases the A2DP transport (there is no keep-alive,
+// see bluetooth.c), and that release is a round trip to the headphones. A new
+// open fired straight after it -- an audiobook restarted at a new position, a
+// track picked while the last one was still opening -- asks for the transport
+// while it is still being let go. Two logs from the field: a JBL answered with
+// EBUSY after twelve seconds of silence, and a QCY took the whole machine down.
+// So a Bluetooth open waits until the last close is this far behind it.
+#define BT_REOPEN_GAP_MS 800
+static volatile long bt_closed_at; // log_ms() of the last bluealsa close, 0 = none
+
+static int pcm_close_tracked(snd_pcm_t *pcm) {
+	const char *name = pcm ? snd_pcm_name(pcm) : NULL;
+	bool bt = name && strncmp(name, "bluealsa", 8) == 0;
+	int err = snd_pcm_close(pcm);
+	if (bt) {
+		bt_closed_at = log_ms();
+	}
+	return err;
+}
+
+static void bt_wait_for_release(void) {
+	long closed = bt_closed_at;
+	long since = log_ms() - closed;
+	if (closed > 0 && since >= 0 && since < BT_REOPEN_GAP_MS) {
+		fprintf(stderr, "audio[%ld]: Bluetooth closed %ld ms ago; waiting %ld ms before opening again\n", log_ms(),
+				since, BT_REOPEN_GAP_MS - since);
+		usleep((useconds_t)(BT_REOPEN_GAP_MS - since) * 1000);
+	}
+}
+
 
 // The host build has no sound card: ALSA falls back to a null device that
 // swallows a whole track in a few milliseconds, so playback there is over
@@ -1151,7 +1181,7 @@ static void gapless_release(void) {
 		// caller when it is going idle.
 		alsa_track_mute();
 	}
-	snd_pcm_close(pcm);
+	pcm_close_tracked(pcm);
 	pcm_device_open = false;
 }
 
@@ -1716,6 +1746,9 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 	// of patience is right for a driver tearing down the previous stream and
 	// far too little for that, and the cost of giving up is a track played to
 	// nobody (see the fallback below).
+	if (bluetooth) {
+		bt_wait_for_release();
+	}
 	int budget = (bluetooth && bluetooth_audio_active()) ? 160 : (usb_route ? USB_OPEN_USB_BUDGET : 40);
 	for (; attempts < budget; attempts++) {
 		err = convert_to ? open_bluetooth_at_rate(&pcm_handle, device, convert_to, mode)
@@ -1826,13 +1859,13 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 		format = pcm_takes_s24(pcm_handle, 32) ? SND_PCM_FORMAT_S24_LE : SND_PCM_FORMAT_S32_LE;
 	} else {
 		fprintf(stderr, "Audio: Unsupported bits per sample: %d\n", bits_per_sample);
-		snd_pcm_close(pcm_handle);
+		pcm_close_tracked(pcm_handle);
 		return NULL;
 	}
 
 	if (snd_pcm_hw_params_set_format(pcm_handle, hw_params, format) < 0) {
 		fprintf(stderr, "audio: format %s refused by the device\n", snd_pcm_format_name(format));
-		snd_pcm_close(pcm_handle);
+		pcm_close_tracked(pcm_handle);
 		return NULL;
 	}
 	// Checked, because a refusal here is silent and sounds like something else
@@ -2002,7 +2035,7 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 	if (err < 0) {
 		fprintf(stderr, "Audio: Cannot apply HW parameters: %s\n", snd_strerror(err));
 		last_open_err = err;
-		snd_pcm_close(pcm_handle);
+		pcm_close_tracked(pcm_handle);
 		return NULL;
 	}
 
@@ -2718,7 +2751,7 @@ static snd_pcm_sframes_t pcm_write_recover(snd_pcm_t **pcm, const void *buf, snd
 		// that produces the EIO (a busy DMA, a route settling) needs a real
 		// moment to clear, so the backoff grows with each attempt; reopening
 		// immediately only earns another EIO.
-		snd_pcm_close(*pcm);
+		pcm_close_tracked(*pcm);
 		*pcm = NULL;
 		usleep((attempt + 1) * 150 * 1000);
 		// The route, not just the PCM. Reopening the stream without redoing the
@@ -2774,7 +2807,7 @@ static bool pcm_reroute(snd_pcm_t **pcm, int channels, int rate, int bits, snd_p
 	alsa_suspend_mute();
 	if (*pcm) {
 		snd_pcm_drop(*pcm);
-		snd_pcm_close(*pcm);
+		pcm_close_tracked(*pcm);
 		*pcm = NULL;
 	}
 	usleep(150 * 1000); // let the switch settle before the codec is poked
@@ -3550,7 +3583,7 @@ static void play_wav_file(const char *filepath) {
 	}
 	if (!buffer) {
 		fprintf(stderr, "Audio: Out of memory for period buffer\n");
-		snd_pcm_close(pcm_handle);
+		pcm_close_tracked(pcm_handle);
 		fclose(f);
 		pthread_mutex_lock(&audio_mutex);
 		audio_command = AUDIO_CMD_STOP;
@@ -3683,7 +3716,7 @@ static void play_wav_file(const char *filepath) {
 			}
 			if (pcm_handle && (log_ms() - paused_at_ms) >= paused_device_close_ms()) {
 				alsa_track_mute(); // silent before the codec powers down with the stream
-				snd_pcm_close(pcm_handle);
+				pcm_close_tracked(pcm_handle);
 				pcm_handle = NULL;
 				pcm_device_open = false;
 				fprintf(stderr, "audio[%ld]: device released while paused (DAC powered down)\n", log_ms());
@@ -3718,7 +3751,7 @@ static void play_wav_file(const char *filepath) {
 				// pressed play.
 				if (pcm_handle) {
 					alsa_track_mute(); // silent before the codec is torn down for the reopen
-					snd_pcm_close(pcm_handle);
+					pcm_close_tracked(pcm_handle);
 					pcm_handle = NULL;
 					pcm_device_open = false;
 					// Breathing room after the close: the same as the 120 ms
@@ -3760,7 +3793,7 @@ static void play_wav_file(const char *filepath) {
 							}
 						}
 						if (!bigger) {
-							snd_pcm_close(pcm_handle);
+							pcm_close_tracked(pcm_handle);
 							pcm_handle = NULL;
 							pcm_device_open = false;
 							audio_command = AUDIO_CMD_STOP;
@@ -4010,7 +4043,7 @@ static void play_wav_file(const char *filepath) {
 			alsa_track_mute(); // silence a running stream before the drop
 			snd_pcm_drop(pcm_handle);
 			}
-		snd_pcm_close(pcm_handle);
+		pcm_close_tracked(pcm_handle);
 	}
 	pcm_device_open = keep_open;
 	free(buffer);
@@ -4281,7 +4314,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	void *buffer = malloc(chunk_frames * frame_bytes);
 	if (!buffer) {
 		fprintf(stderr, "Audio: Out of memory for period buffer\n");
-		snd_pcm_close(pcm_handle);
+		pcm_close_tracked(pcm_handle);
 		set_dac_dop(0);
 		decoder_close(dec);
 		pthread_mutex_lock(&audio_mutex);
@@ -4488,7 +4521,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			}
 			if (pcm_handle && (log_ms() - paused_at_ms) >= paused_device_close_ms()) {
 				alsa_track_mute(); // silent before the codec powers down with the stream
-				snd_pcm_close(pcm_handle);
+				pcm_close_tracked(pcm_handle);
 				pcm_handle = NULL;
 				pcm_device_open = false;
 				fprintf(stderr, "audio[%ld]: device released while paused (DAC powered down)\n", log_ms());
@@ -4516,7 +4549,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 				// is the path every track start takes.
 				if (pcm_handle) {
 					alsa_track_mute(); // silent before the codec is torn down for the reopen
-					snd_pcm_close(pcm_handle);
+					pcm_close_tracked(pcm_handle);
 					pcm_handle = NULL;
 					pcm_device_open = false;
 					// Breathing room after the close -- like the 120 ms on a
@@ -4544,7 +4577,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					if (new_chunk > chunk_frames) {
 						void *bigger = realloc(buffer, new_chunk * frame_bytes);
 						if (!bigger) {
-							snd_pcm_close(pcm_handle);
+							pcm_close_tracked(pcm_handle);
 							pcm_handle = NULL;
 							pcm_device_open = false;
 							audio_command = AUDIO_CMD_STOP;
@@ -4921,7 +4954,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			alsa_track_mute(); // silence a running stream before the drop
 			snd_pcm_drop(pcm_handle);
 			}
-		snd_pcm_close(pcm_handle);
+		pcm_close_tracked(pcm_handle);
 
 		// A stream that sat paused (a track left paused while the screen was
 		// off, then skipped) leaves the codec idle, and the driver wants a
@@ -5911,7 +5944,7 @@ static bool external_follow_output(void) {
 	// last samples cannot leak through while the HBC3000 changes routes.
 	alsa_suspend_mute();
 	snd_pcm_drop(external_pcm);
-	snd_pcm_close(external_pcm);
+	pcm_close_tracked(external_pcm);
 	external_pcm = NULL;
 	pcm_device_open = false;
 	usleep(150 * 1000); // the same settle window as local playback reroutes
@@ -5941,7 +5974,7 @@ static bool external_wait_room(long *last_progress_ms) {
 	if (since >= BT_WRITE_STALL_MS) {
 		fprintf(stderr, "audio: the external source's PCM has taken nothing for %ld ms; re-opening\n", since);
 		snd_pcm_drop(external_pcm);
-		snd_pcm_close(external_pcm);
+		pcm_close_tracked(external_pcm);
 		external_pcm = NULL;
 		pcm_device_open = false;
 		if (!external_open_locked()) {
@@ -6095,7 +6128,7 @@ static void external_end(const void *owner, bool force) {
 	external_owner = NULL;
 	if (external_pcm) {
 		snd_pcm_drop(external_pcm);
-		snd_pcm_close(external_pcm);
+		pcm_close_tracked(external_pcm);
 		external_pcm = NULL;
 		pcm_device_open = false;
 		external_route = -1;
