@@ -66,6 +66,8 @@ static lv_obj_t *land_root;  // the rotated frame, hidden while upright
 static lv_obj_t *land_head;  // chevron, title and the charge button
 static lv_obj_t *land_body;  // takes the borrowed widgets
 static int landscape_shown = -1; // -1 = not applied yet
+static int row_h_upright;        // the toggle rows' own height, restored when upright
+#define LAND_ROW_H 40            // toggle rows while lying down: the frame is 240 tall
 
 static void refresh_columns(void);
 static void apply_orientation(void);
@@ -461,7 +463,6 @@ static void build_landscape_frame(void) {
 	lv_obj_add_style(title, &theme_style_text, 0);
 	lv_obj_set_style_text_font(title, compact ? &font_ui_22_bold : &font_ui_32, 0);
 	lv_label_set_text(title, tr("dac"));
-	lv_obj_set_flex_grow(title, 1);
 
 	land_body = lv_obj_create(land_root);
 	lv_obj_remove_style_all(land_body);
@@ -492,6 +493,26 @@ static void apply_orientation(void) {
 	lv_obj_set_parent(hero_obj, target);
 	lv_obj_set_parent(cols_obj, target);
 	lv_obj_set_parent(latency_row_obj, target);
+
+	// Lying down the frame is only 240 tall: the status line moves up into the
+	// header beside the title, and the two toggle rows get shorter.
+	if (want) {
+		lv_obj_set_parent(status_label, land_head);
+		lv_obj_set_width(status_label, 1);
+		lv_obj_set_flex_grow(status_label, 1);
+		lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
+		lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_RIGHT, 0);
+		lv_obj_set_height(mode_row_obj, LAND_ROW_H);
+		lv_obj_set_height(latency_row_obj, LAND_ROW_H);
+	} else {
+		lv_obj_set_parent(status_label, hero_obj);
+		lv_obj_set_flex_grow(status_label, 0);
+		lv_obj_set_width(status_label, lv_pct(100));
+		lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
+		lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_LEFT, 0);
+		lv_obj_set_height(mode_row_obj, row_h_upright);
+		lv_obj_set_height(latency_row_obj, row_h_upright);
+	}
 
 	if (want) {
 		lv_obj_set_parent(charge_btn, land_head);
@@ -689,6 +710,7 @@ void dacpage_init(gui_config_t *cfg) {
 	hero_obj = hero;
 	cols_obj = cols;
 	latency_row_obj = latency_row;
+	row_h_upright = lv_obj_get_style_height(latency_row, LV_PART_MAIN);
 	build_landscape_frame();
 
 	lv_obj_add_event_cb(dacpage_screen, loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
