@@ -2022,6 +2022,13 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 		// since the two otherwise print identically.
 		fprintf(stderr, "audio[%ld]: PCM open on '%s': %u Hz %s %u ch (asked for %d Hz / %d bit)\n", log_ms(), device,
 				actual_rate, snd_pcm_format_name(actual_format), actual_channels, sample_rate, bits_per_sample);
+		// Opened straight at the track rate, bluealsa has just moved the A2DP
+		// stream to that rate. The next open must know, or it asks the
+		// headphones to go back to the old rate in the middle of the link --
+		// which a JBL answered with "busy" and twelve seconds of silence.
+		if (bluetooth && !convert_to && actual_rate > 0) {
+			bluetooth_note_sink_rate(actual_rate);
+		}
 	}
 
 	// A seek measurement belongs to the stream it was taken on. A track change

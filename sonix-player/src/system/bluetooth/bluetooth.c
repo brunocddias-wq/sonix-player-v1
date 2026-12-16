@@ -5547,6 +5547,14 @@ unsigned bluetooth_sink_rate(void) {
 	return rate;
 }
 
+void bluetooth_note_sink_rate(unsigned rate) {
+	pthread_mutex_lock(&lock);
+	if (g_enabled && g_a2dp_connected) {
+		g_sink_rate = rate;
+	}
+	pthread_mutex_unlock(&lock);
+}
+
 void bluetooth_request_a2dp_streams(void) {
 	pthread_mutex_lock(&lock);
 	g_a2dp_streams_wanted = true;
