@@ -1893,11 +1893,11 @@ static void build_settings_page(gui_config_t *cfg) {
 	// chapter being listened to. Only a book with chapter marks is affected.
 	lv_obj_t *duration_pills;
 	settingsrow_pills(container, "audiobook_show_duration", &duration_pills);
-	duration_total_pill = settingsrow_pill(duration_pills, "audiobook_duration_total", (void *)(intptr_t)AUDIOBOOK_DURATION_TOTAL, duration_pick_cb);
-	duration_chapter_pill = settingsrow_pill(duration_pills, "audiobook_duration_chapter", (void *)(intptr_t)AUDIOBOOK_DURATION_CHAPTER, duration_pick_cb);
+	duration_total_pill = settingsrow_pill(duration_pills, "audiobook_duration_total", AUDIOBOOK_DURATION_TOTAL, duration_pick_cb);
+	duration_chapter_pill = settingsrow_pill(duration_pills, "audiobook_duration_chapter", AUDIOBOOK_DURATION_CHAPTER, duration_pick_cb);
 	// Thirty-minute blocks, for the book with no marks: the bar stands for
 	// the block being heard, so a stray tap cannot land hours away.
-	duration_block_pill = settingsrow_pill(duration_pills, "audiobook_duration_block", (void *)(intptr_t)AUDIOBOOK_DURATION_BLOCK, duration_pick_cb);
+	duration_block_pill = settingsrow_pill(duration_pills, "audiobook_duration_block", AUDIOBOOK_DURATION_BLOCK, duration_pick_cb);
 
 	settingsrow_toggle(container, "audiobook_stop_at_end_of_chapter", &stop_chapter_switch, stop_chapter_cb);
 
