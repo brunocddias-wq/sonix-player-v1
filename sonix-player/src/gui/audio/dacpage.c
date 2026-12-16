@@ -41,6 +41,12 @@ static unsigned last_serial = (unsigned)-1;
 static int last_host = -1; // usbdac_host_connected() at the last redraw, -1 when the mode is off
 static lv_color_t status_normal_color; // the theme's colour, captured at build time
 static lv_color_t col_text_color;      // inactive column text, captured at build time
+static lv_color_t col_idle_bg;         // inactive button fill, captured at build time
+
+// The stock DAC screen fills the active value (and the PCM/DSD disc) yellow
+// with black text, whatever the rest of the theme does.
+#define DAC_ACTIVE_BG lv_color_hex(0xF5C518)
+#define DAC_ACTIVE_TEXT lv_color_hex(0x000000)
 
 static void refresh_columns(void);
 
@@ -53,11 +59,10 @@ static void refresh_charge_glyph(void) {
 	lv_image_set_src(charge_glyph, usbdac_charging_enabled() ? &icon_zap : &icon_zap_off);
 }
 
-// Value index for each column. -1 = not drawn yet. The poll below asks every
-// half second; redrawing unchanged columns that often costs a render on the
-// single core, which in low-latency DAC mode (46 ms buffer) is enough to
-// delay the AIC worker and crackle the wired output.
-static int col_drawn[COL_COUNT] = {-1, -1, -1};
+// col_drawn holds each column's last value. The poll below asks every half
+// second; redrawing unchanged columns that often costs a render on the single
+// core, which in low-latency DAC mode (46 ms buffer) is enough to delay the
+// AIC worker and crackle the wired output.
 
 // EQ column: when PEQ is on the column reads "PEQ"; otherwise it shows EQ's
 // own On/Off. Tapping toggles PEQ first (turning it off), then EQ.
@@ -102,15 +107,9 @@ static void refresh_columns(void) {
 		}
 		col_drawn[i] = values[i];
 		lv_label_set_text(col_value[i], tr(column_key(i, values[i])));
-		lv_obj_remove_style(col_btn[i], &theme_style_accent_bg, 0);
-		lv_obj_remove_style(col_btn[i], &theme_style_card_pressed, 0);
-		if (values[i] != 0) {
-			lv_obj_add_style(col_btn[i], &theme_style_accent_bg, 0);
-			lv_obj_set_style_text_color(col_value[i], theme_on_accent(), 0);
-		} else {
-			lv_obj_add_style(col_btn[i], &theme_style_card_pressed, 0);
-			lv_obj_set_style_text_color(col_value[i], col_text_color, 0);
-		}
+		bool active = values[i] != 0;
+		lv_obj_set_style_bg_color(col_btn[i], active ? DAC_ACTIVE_BG : col_idle_bg, 0);
+		lv_obj_set_style_text_color(col_value[i], active ? DAC_ACTIVE_TEXT : col_text_color, 0);
 	}
 }
 
@@ -417,7 +416,8 @@ void dacpage_init(gui_config_t *cfg) {
 	lv_obj_align_to(unit_label, rate_label, LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -8);
 
 	badge = lv_obj_create(hero);
-	lv_obj_add_style(badge, &theme_style_accent_bg, 0);
+	lv_obj_set_style_bg_color(badge, DAC_ACTIVE_BG, 0);
+	lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
 	int badge_side = compact ? 44 : 64;
 	lv_obj_set_size(badge, badge_side, badge_side);
 	lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
@@ -428,7 +428,7 @@ void dacpage_init(gui_config_t *cfg) {
 	lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, 0, compact ? 10 : 14);
 	badge_label = lv_label_create(badge);
 	lv_obj_set_style_text_font(badge_label, compact ? &font_ui_16 : &font_ui_22_bold, 0);
-	lv_obj_set_style_text_color(badge_label, theme_on_accent(), 0);
+	lv_obj_set_style_text_color(badge_label, DAC_ACTIVE_TEXT, 0);
 	lv_label_set_text(badge_label, "PCM");
 	lv_obj_center(badge_label);
 	lv_obj_set_hidden(badge, true);
@@ -442,39 +442,58 @@ void dacpage_init(gui_config_t *cfg) {
 	lv_label_set_text(status_label, "");
 	status_normal_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
 
-	// EQ | Modo de saída | Ganho: uma única fileira de três colunas, como
-	// na tela de DAC do firmware original. Cada coluna tem um rótulo
-	// pequeno em cima e um botão retangular embaixo com o valor atual.
+	// EQ | Output Mode | Gain: one row of three equal columns, as on the stock
+	// DAC screen. Each column is a small caption over a rounded button holding
+	// the value; the active value is filled yellow, the rest dark grey.
+	// The captions sit in a box two lines tall, text at the bottom, so a long
+	// caption ("Modo de saída") wraps upwards and the three buttons stay level.
 	col_text_color = lv_obj_get_style_text_color(status_label, LV_PART_MAIN);
+	const lv_font_t *caption_font = compact ? &font_ui_14 : &font_ui_18;
+	int caption_box_h = 2 * lv_font_get_line_height(caption_font);
 	lv_obj_t *cols = lv_obj_create(container);
 	lv_obj_remove_style_all(cols);
 	lv_obj_set_size(cols, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(cols, LV_FLEX_FLOW_ROW);
 	lv_obj_set_style_pad_column(cols, compact ? 6 : 10, 0);
-	lv_obj_set_style_margin_top(cols, compact ? 2 : 8, 0);
+	lv_obj_set_style_margin_top(cols, compact ? 0 : 6, 0);
 	lv_obj_remove_flag(cols, LV_OBJ_FLAG_SCROLLABLE);
 	static const char *const col_captions[COL_COUNT] = {"dac_tile_eq", "dac_output_mode", "dac_tile_gain"};
 	for (int i = 0; i < COL_COUNT; i++) {
+		// flex_grow shares what is left after the gaps; a percentage width
+		// plus the gaps overflowed the row and clipped the last column.
 		lv_obj_t *col = lv_obj_create(cols);
 		lv_obj_remove_style_all(col);
-		lv_obj_set_size(col, lv_pct(100 / COL_COUNT), LV_SIZE_CONTENT);
+		lv_obj_set_height(col, LV_SIZE_CONTENT);
+		lv_obj_set_width(col, 1);
+		lv_obj_set_flex_grow(col, 1);
 		lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_row(col, 6, 0);
+		lv_obj_set_style_pad_row(col, 4, 0);
 		lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_add_flag(col, LV_OBJ_FLAG_CLICKABLE);
 
-		lv_obj_t *caption = lv_label_create(col);
+		lv_obj_t *caption_box = lv_obj_create(col);
+		lv_obj_remove_style_all(caption_box);
+		lv_obj_set_size(caption_box, lv_pct(100), caption_box_h);
+		lv_obj_remove_flag(caption_box, LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_remove_flag(caption_box, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_t *caption = lv_label_create(caption_box);
 		lv_obj_add_style(caption, &theme_style_text_dim, 0);
-		lv_obj_set_style_text_font(caption, compact ? &font_ui_14 : &font_ui_18, 0);
+		lv_obj_set_style_text_font(caption, caption_font, 0);
+		lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
 		lv_obj_set_width(caption, lv_pct(100));
 		lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
 		lv_label_set_text(caption, tr(col_captions[i]));
+		lv_obj_align(caption, LV_ALIGN_BOTTOM_MID, 0, 0);
 
-		lv_obj_t *btn = lv_btn_create(col);
-		lv_obj_set_size(btn, lv_pct(92), compact ? 56 : 60);
-		lv_obj_center(btn);
-		lv_obj_set_style_radius(btn, compact ? 10 : 14, 0);
+		lv_obj_t *btn = lv_obj_create(col);
+		lv_obj_add_style(btn, &theme_style_card_pressed, 0);
+		lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+		col_idle_bg = lv_obj_get_style_bg_color(btn, LV_PART_MAIN);
+		lv_obj_set_size(btn, lv_pct(100), compact ? 36 : 52);
+		lv_obj_set_style_radius(btn, compact ? 8 : 12, 0);
 		lv_obj_set_style_border_width(btn, 0, 0);
+		lv_obj_set_style_shadow_width(btn, 0, 0);
 		lv_obj_set_style_pad_all(btn, 0, 0);
 		lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
 		lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICKABLE); // the column takes the press
@@ -482,9 +501,10 @@ void dacpage_init(gui_config_t *cfg) {
 		lv_obj_add_event_cb(col, column_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 
 		lv_obj_t *value = lv_label_create(btn);
-		lv_obj_set_style_text_font(value, compact ? &font_ui_18 : &font_ui_24_bold, 0);
-		lv_obj_set_width(value, lv_pct(90));
-		lv_label_set_long_mode(value, LV_LABEL_LONG_CLIP);
+		lv_obj_set_style_text_font(value, compact ? &font_ui_16 : &font_ui_22_bold, 0);
+		lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_CENTER, 0);
+		lv_obj_set_width(value, lv_pct(94));
+		lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
 		lv_obj_center(value);
 		col_value[i] = value;
 		col_drawn[i] = -1;
